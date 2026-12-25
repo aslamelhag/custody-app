@@ -488,8 +488,9 @@ function entryForm(custodyId, { old, invoice } = {}) {
   const pickCurrency = (key, list) => list.length > 1 && choice(list.map((x) => [x, x]), d[key], (v) => { d[key] = v; draw(); });
   const draw = () => {
     const c = cur(), ex = d.kind === "exchange";
-    if (!c.currencies.includes(d.currency)) d.currency = c.currencies.length === 1 ? c.currencies[0] : null;
-    const others = c.currencies.filter((x) => x !== d.currency);
+    const all = core.offered(c.currencies);
+    if (!all.includes(d.currency)) d.currency = null;
+    const others = all.filter((x) => x !== d.currency);
     if (ex && !others.includes(d.toCurrency)) d.toCurrency = (d.currency && others[0]) || null;
     submit.textContent = old ? "احفظ التصحيح" : `سجّل في «${shortName(c.name)}»`;
     showRate();
@@ -497,13 +498,12 @@ function entryForm(custodyId, { old, invoice } = {}) {
       !old && S.custodies.length > 1 && [h("h2", {}, "في أي عهدة؟"), choice(S.custodies.map((x) => [x.id, shortName(x.name)]), d.custody, (v) => { d.custody = v; d.extra = {}; draw(); })],
       h("div", { className: "types" }, choice([["receive", "قبض"], ["pay", "دفع"], ["transfer", "تحويل داخلي"], ["exchange", "تصريف عملة"]], d.kind === "normal" ? d.direction : d.kind, pickType)),
       d.kind === "transfer" && choice([["pay", "إلى حساب لي (يُنقص)"], ["receive", "من حساب لي (يزيد)"]], d.direction, (v) => { d.direction = v; keep(); }),
-      pickCurrency("currency", c.currencies),
+      pickCurrency("currency", all),
       !d.currency && muted(ex ? "اختر العملة التي صرفتها." : "اختر العملة."),
       h("div", { className: "pair" },
         amount(ex && d.currency ? `كم صرفت من ال${d.currency}؟` : d.currency ? `المبلغ (${d.currency})` : "المبلغ", "amount"),
         field("التاريخ", h("input", { type: "date", value: d.date, oninput: (ev) => { d.date = ev.target.value; keep(); } }))),
-      ex && !others.length && [muted("التصريف يحتاج عملة ثانية في هذه العهدة."), currencyAdder(c, draw)],
-      ex && d.currency && others.length > 0 && [
+      ex && d.currency && [
         pickCurrency("toCurrency", others),
         amount(`كم استلمت مقابلها بال${d.toCurrency}؟`, "toAmount"),
         rate,
@@ -526,6 +526,7 @@ function entryForm(custodyId, { old, invoice } = {}) {
     if (bad) return fail(bad);
     next.extra = extra;
     await busy(btn, "جارٍ التسجيل…", async () => {
+      for (const x of [next.currency, next.toCurrency]) if (x && !cur().currencies.includes(x)) cur().currencies.push(x);
       const e = old ? Object.assign(old, next, { rev: old.rev + 1, sheet: "pending" }) : fresh({ ...next, custody: d.custody });
       if (photo) { await store.putPhoto(e.id, photo); e.photo = true; }
       if (!old) { S.entries.push(e); if (canPost(e)) e.tg = "pending"; }

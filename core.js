@@ -55,6 +55,9 @@ export function exchangeRate(paid, got) {
   return p && g ? (Math.round((g / p) * 100) / 100).toFixed(2) : null;
 }
 
+/** الليرة والدولار ظاهرتان في كل عملية، ولو سُجّلت العهدة بعملة واحدة. */
+export const offered = (currencies) => [...currencies, ...["ليرة", "دولار"].filter((x) => !currencies.some((y) => y.includes(x)))];
+
 export function currencyError(name, others) {
   const n = name.trim();
   if (!n) return "اكتب اسم العملة.";
