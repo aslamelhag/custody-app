@@ -45,6 +45,22 @@ export function custodyNameError(name, others) {
   return null;
 }
 
+/** سعر التصريف بخانتين، أو null إن لم يكتمل المبلغان. */
+export function exchangeRate(paid, got) {
+  const p = toCents(paid), g = toCents(got);
+  return p && g ? (Math.round((g / p) * 100) / 100).toFixed(2) : null;
+}
+
+export function currencyError(name, others) {
+  const n = name.trim();
+  if (!n) return "اكتب اسم العملة.";
+  if (n.length > 20) return "اسم العملة أطول من 20 حرفًا.";
+  if (/[،,]/.test(n)) return "اكتب عملة واحدة في كل مرة.";
+  if (others.includes(n)) return "هذه العملة موجودة.";
+  if (others.length >= 8) return "أقصى عدد للعملات 8.";
+  return null;
+}
+
 // --- خانات يضيفها صاحب العهدة فوق الأساسية ---
 
 export const FIELD_TYPES = { text: "كتابة", number: "رقم", list: "اختيار من قائمة" };
@@ -94,6 +110,7 @@ export function entryError(e) {
   if (!e.cents) return "اكتب المبلغ رقمًا صحيحًا.";
   if (e.kind === "exchange") {
     if (!e.toCents) return "اكتب المبلغ الذي استلمته.";
+    if (!e.toCurrency) return "أضف العملة الثانية أولًا.";
     if (e.currency === e.toCurrency) return "اختر عملتين مختلفتين.";
   } else if (!e.statement.trim()) return "اكتب البيان.";
   if (e.statement.length > MAX_STATEMENT) return `البيان أطول من ${MAX_STATEMENT} حرف.`;

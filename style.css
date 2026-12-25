@@ -63,3 +63,4 @@ input[type=range]{padding:0;border:0;background:none;accent-color:var(--p)}
 .item>div{min-width:0;overflow-wrap:anywhere}
 .item .btn,.chips .btn{width:auto;min-height:44px;padding:4px 14px;font-size:calc(15px*var(--s,1))}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
+.types .choice{display:grid;grid-template-columns:1fr 1fr}

@@ -285,7 +285,7 @@ function custody(id) {
     h("a", { className: "btn main", href: "#/new/" + id }, "عملية جديدة"),
     all.length > 5 && search,
     list,
-    h("a", { className: "line", href: "#/links/" + id }, "إعدادات العهدة: الخانات والاستمارة والحذف", h("span", { className: "arrow" }, "‹")),
+    h("a", { className: "line", href: "#/links/" + id }, "إعدادات العهدة: الخانات والعملات والاستمارة والحذف", h("span", { className: "arrow" }, "‹")),
   ];
 }
 
@@ -300,10 +300,32 @@ function entryRow(e) {
 const draftKey = "draft";
 const readDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey)); } catch { return null; } };
 
+function currencyAdder(c, done) {
+  const name = h("input", { maxlength: 20, autocomplete: "off", placeholder: "مثل: دولار" });
+  return [field("عملة جديدة", name), button("أضف العملة", async () => {
+    const bad = core.currencyError(name.value, c.currencies);
+    if (bad) return toast(bad);
+    c.currencies.push(name.value.trim());
+    await save();
+    done();
+  }, "second")];
+}
+
+function currenciesCard(c) {
+  const used = new Set(entriesOf(c.id).flatMap((e) => [e.currency, e.toCurrency]));
+  return card(h("strong", {}, "العملات"),
+    c.currencies.map((x) => h("div", { className: "item" }, h("div", {}, x),
+      c.currencies.length > 1 && !used.has(x) && button("أزلها", async () => {
+        c.currencies = c.currencies.filter((y) => y !== x);
+        await save();
+        render();
+      }, "second", { "aria-label": "أزل عملة " + x }))),
+    currencyAdder(c, render));
+}
+
 function entryForm(custodyId, old) {
   const c = custodyOf(custodyId);
   if (!c) return custody(custodyId);
-  const many = c.currencies.length > 1;
   const saved = !old && readDraft();
   const d = old
     ? { ...old, amount: String(old.cents / 100), toAmount: old.toCents ? String(old.toCents / 100) : "" }
@@ -331,17 +353,39 @@ function entryForm(custodyId, old) {
       preview.replaceChildren(h("img", { className: "photo", src: URL.createObjectURL(photo), alt: "صورة الفاتورة" }));
     } catch (e) { toast(e.message); }
   } });
-  const money = (label, key, curKey) => [
-    field(label, input(key, { inputmode: "decimal", placeholder: "0" })),
-    many && choice(c.currencies.map((x) => [x, x]), d[curKey], (v) => { d[curKey] = v; keep(); }),
-  ];
+  // قبض ودفع وتحويل داخلي وتصريف عملة في صف واحد، كما في الأصل.
+  const pickType = (v) => {
+    if (v === "transfer" || v === "exchange") d.kind = v; else { d.kind = "normal"; d.direction = v; }
+    keep();
+    draw();
+  };
+  const rate = h("p", { className: "muted" });
+  const showRate = () => {
+    // من الجهة التي يكون فيها السعر أكبر من واحد: «42.00 ليرة لكل 1 دولار» لا «0.02 دولار لكل 1 ليرة».
+    const out = core.exchangeRate(d.amount, d.toAmount), back = core.exchangeRate(d.toAmount, d.amount);
+    rate.textContent = !out ? "" : Number(out) >= 1 ? `السعر: ${out} ${d.toCurrency} لكل 1 ${d.currency}` : `السعر: ${back} ${d.currency} لكل 1 ${d.toCurrency}`;
+  };
+  const amount = (label, key) => field(label, input(key, { inputmode: "decimal", placeholder: "0", oninput: (ev) => { d[key] = ev.target.value; keep(); showRate(); } }));
+  const pickCurrency = (key, list) => list.length > 1 && choice(list.map((x) => [x, x]), d[key], (v) => { d[key] = v; keep(); draw(); });
   const draw = () => {
     const ex = d.kind === "exchange";
+    const others = c.currencies.filter((x) => x !== d.currency);
+    if (ex && !others.includes(d.toCurrency)) d.toCurrency = others[0];
+    showRate();
     body.replaceChildren(...[
-      many && choice([["normal", "عادية"], ["transfer", "تحويل داخلي"], ["exchange", "تصريف"]], d.kind, (v) => { d.kind = v; keep(); draw(); }),
-      !ex && choice([["pay", "دفع"], ["receive", "قبض"]], d.direction, (v) => { d.direction = v; keep(); }),
-      money(ex ? "المبلغ الذي صرفته" : "المبلغ", "amount", "currency"),
-      ex && money("المبلغ الذي استلمته", "toAmount", "toCurrency"),
+      h("div", { className: "types" }, choice([["receive", "قبض"], ["pay", "دفع"], ["transfer", "تحويل داخلي"], ["exchange", "تصريف عملة"]], d.kind === "normal" ? d.direction : d.kind, pickType)),
+      d.kind === "transfer" && [
+        choice([["pay", "إلى حساب لي (يُنقص)"], ["receive", "من حساب لي (يزيد)"]], d.direction, (v) => { d.direction = v; keep(); }),
+        muted("يغيّر الرصيد، ولا يُحسب في الوارد ولا المصروف، لأنه بين حساباتك أنت."),
+      ],
+      pickCurrency("currency", c.currencies),
+      amount(ex ? `كم صرفت من ال${d.currency}؟` : "المبلغ", "amount"),
+      ex && (others.length ? [
+        pickCurrency("toCurrency", others),
+        amount(`كم استلمت مقابلها بال${d.toCurrency}؟`, "toAmount"),
+        rate,
+        muted("يُكتب في الجدول سطران: ما صرفته يخرج، وما استلمته يدخل."),
+      ] : [muted("التصريف يحتاج عملة ثانية في هذه العهدة."), currencyAdder(c, draw)]),
       field(ex ? "البيان (اختياري)" : "البيان", h("textarea", { rows: 2, maxlength: core.MAX_STATEMENT, value: d.statement, oninput: (ev) => { d.statement = ev.target.value; keep(); } })),
       field("التاريخ", input("date", { type: "date" })),
       fields.map((f) => field(f.name, extraInput(f))),
@@ -868,6 +912,7 @@ function links(id) {
   return [
     title("إعدادات " + c.name, "#/c/" + id),
     card(h("strong", {}, "خانات العهدة"), editor.box),
+    currenciesCard(c),
     muted("الاستمارة والمجموعة: اتركهما كما هما لتستعمل العامتين من الإعدادات."),
     linkRow("استمارة هذه العهدة", c.form ? "خاصة بها" : "العامة", "#/form/" + id),
     S.telegram?.user ? groupPicker(c.group, async (g) => { c.group = g; await save(); }) : linkRow("تليجرام", "سجّل الدخول أولًا", "#/telegram"),
