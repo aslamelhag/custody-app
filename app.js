@@ -3,8 +3,11 @@ import * as store from "./store.js";
 import { scriptText } from "./sheet-script.js";
 import { sheetCall } from "./remote.js";
 import * as theme from "./theme.js";
+import * as sound from "./sound.js";
 
 theme.apply();
+
+const RECENT = 5;
 
 const root = document.getElementById("app");
 let S;
@@ -26,12 +29,17 @@ const card = (...kids) => h("section", { className: "card" }, kids);
 const muted = (t) => h("p", { className: "muted" }, t);
 const button = (t, onclick, kind = "main", more = {}) => h("button", { type: "button", className: "btn " + kind, onclick, ...more }, t);
 const linkRow = (title, sub, href) => h("a", { className: "card row", href }, h("div", {}, h("strong", {}, title), sub && muted(sub)), h("span", { className: "arrow", "aria-hidden": "true" }, "‹"));
-const field = (label, input, hint) => h("label", { className: "field" }, h("span", {}, label), input, hint && h("small", { className: "muted" }, hint));
+// العنوان داخل الخانة وهي فارغة، ويصعد على حدّها عند الكتابة، كما في الأصل.
+const field = (label, input, hint) => {
+  const up = input.placeholder;
+  if (!up && input.tagName !== "SELECT") input.placeholder = " ";
+  return h("label", { className: up ? "field up" : "field" }, h("span", {}, label), input, hint && h("small", { className: "muted" }, hint));
+};
 const external = (t, href, kind = "second", onclick) => h("a", { className: "btn " + kind, href, target: "_blank", rel: "noopener noreferrer", onclick }, t);
 const ltr = (t) => h("bdi", { dir: "ltr" }, t);
 
 function choice(options, value, onpick) {
-  const box = h("div", { className: "choice", role: "group" });
+  const box = h("div", { className: options.length > 3 ? "choice many" : "choice", role: "group" });
   const draw = () => box.replaceChildren(...options.map(([id, label]) =>
     h("button", { type: "button", "aria-pressed": String(id === value), onclick: () => { value = id; draw(); onpick(id); } }, label)));
   draw();
@@ -47,11 +55,26 @@ function toast(t) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 3500);
 }
 
+const fail = (t) => { sound.play("error"); toast(t); };
+
+/** نافذة سؤال كنوافذ الأصل. تعيد رقم الزر، أو null إن أُغلقت. */
+function dialog(heading, body, actions) {
+  return new Promise((done) => {
+    let picked = null;
+    const el = h("dialog", { onclose: () => { el.remove(); sound.play("close"); done(picked); }, onclick: (ev) => { if (ev.target === el) el.close(); } },
+      h("div", {}, h("h2", {}, heading), body, h("menu", {}, actions.map((t, i) => h("button", { type: "button", onclick: () => { picked = i; el.close(); } }, t)))));
+    document.body.append(el);
+    el.showModal();
+    sound.play("open");
+  });
+}
+const sure = async (heading, text, yes) => (await dialog(heading, muted(text), [yes, "تراجع"])) === 0;
+
 async function busy(btn, label, work) {
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = label;
-  try { return await work(); } catch (e) { toast(e.message); } finally { btn.disabled = false; btn.textContent = old; }
+  try { return await work(); } catch (e) { fail(e.message); } finally { btn.disabled = false; btn.textContent = old; }
 }
 
 async function copy(text) {
@@ -78,7 +101,7 @@ const installed = () => navigator.standalone === true || matchMedia("(display-mo
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 function title(text, up) {
-  return h("header", {}, up != null && h("a", { className: "back", href: up, "aria-label": "رجوع" }, "›"), h("h1", {}, text));
+  return h("header", {}, up != null && h("a", { className: "back", href: up, "aria-label": "رجوع" }, "→"), h("h1", {}, text));
 }
 
 // --- الجدول: ما لم يصل يُعاد، والسكربت لا يكتب العملية مرتين ---
@@ -129,7 +152,7 @@ async function sync() {
     syncing = false;
   }
   // شاشات العرض فقط، فلا يُمسح ما يكتبه في غيرها.
-  if (changed && /^(#\/?)?$|^#\/[ce]\//.test(location.hash)) render();
+  if (changed && /^(#\/?)?$|^#\/(c|done)\//.test(location.hash)) render();
   if (again) { again = false; sync(); }
 }
 
@@ -155,6 +178,11 @@ async function shrink(file) {
 
 // --- الشاشات ---
 
+const tint = (currency) => (currency === "دولار" ? "usd" : "");
+const shortName = (name) => name.replace(/^عهدة /, "").trim() || name;
+const balances = (list, large) => list.map((s) => h("div", { className: "sum" + (large ? " large" : "") },
+  h("span", { className: "muted" }, s.currency), h("b", { className: tint(s.currency) }, ltr(core.shown(s.balance)))));
+
 function home() {
   const missing = [
     !S.sheet?.ready && ["رابط جدول الإكسيل", "#/sheet"],
@@ -162,21 +190,18 @@ function home() {
     !(S.telegram?.user && S.telegram.group) && ["حساب تليجرام ومجموعته", "#/telegram"],
   ].filter(Boolean);
   return [
-    h("header", {}, h("h1", {}, "العهدة"), h("a", { className: "gear", href: "#/settings" }, "الإعدادات")),
+    h("header", {}, h("h1", {}, "العُهد"), h("a", { className: "gear", href: "#/settings" }, "الإعدادات")),
     isIos && !installed() && card(
       h("strong", {}, "أضِفه إلى الشاشة الرئيسية أولًا"),
       h("p", {}, "من زر المشاركة في سفاري اختر «إضافة إلى الشاشة الرئيسية»، ثم افتحه من أيقونته."),
       muted("ما تكتبه هنا في المتصفح لا ينتقل إلى الأيقونة، وقد يمسحه الآيفون بعد أيام."),
     ),
-    S.custodies.map((c) => {
-      const waiting = entriesOf(c.id).filter((e) => e.sheet === "pending" && S.sheet?.ready).length;
-      return h("a", { className: "card", href: "#/c/" + c.id },
-        h("strong", {}, c.name),
-        core.summary(entriesOf(c.id), c.currencies).map((s) => h("p", { className: "balance" }, ltr(core.money(s.balance)), " ", h("small", {}, s.currency))),
-        waiting > 0 && muted(`لم يصل إلى الجدول: ${waiting}`));
-    }),
-    !S.custodies.length && card(h("strong", {}, "ابدأ بإضافة عهدة"), muted("العهدة حساب لمبلغ في يدك: وارده ومصروفه ورصيده.")),
-    h("a", { className: "btn " + (S.custodies.length ? "second" : "main"), href: "#/custody" }, "أضف عهدة"),
+    S.custodies.map((c) => h("a", { className: "card tap", href: "#/c/" + c.id },
+      h("strong", {}, c.name), balances(core.summary(entriesOf(c.id), c.currencies)))),
+    S.custodies.length
+      ? muted("الرصيد هو مجموع الوارد ناقص مجموع المصروف لكل عملة.")
+      : card(h("strong", {}, "ابدأ بإضافة عهدة"), muted("العهدة حساب لمبلغ في يدك: وارده ومصروفه ورصيده.")),
+    h("a", { className: "btn " + (S.custodies.length ? "second" : "main"), href: "#/custody" }, "عهدة جديدة"),
     missing.length > 0 && card(h("strong", {}, "أكمل الربط"), missing.map(([t, href]) => h("a", { className: "line", href }, t, h("span", { className: "arrow" }, "‹")))),
   ];
 }
@@ -193,7 +218,7 @@ function fieldsEditor(list, onchange = () => {}) {
   const more = h("div");
   const add = async (raw) => {
     const { field: f, error } = core.makeField(raw, list);
-    if (error) { toast(error); return false; }
+    if (error) { fail(error); return false; }
     list.push(f);
     await onchange(f);
     draw();
@@ -235,7 +260,7 @@ function newCustody() {
   const fields = [];
   const editor = fieldsEditor(fields, () => true);
   return [title("عهدة جديدة", "#/"), card(
-    field("اسم العهدة", name, "حتى 31 حرفًا، وبلا الرموز / \\ : * ? [ ]"),
+    field("اسم المشروع", name, "حتى 31 حرفًا، وبلا الرموز / \\ : * ? [ ]"),
     field("العملات", cur, "افصل بينها بفاصلة. الأولى هي الأساس."),
     field("الرصيد الافتتاحي (اختياري)", opening, "بالعملة الأولى")),
     card(h("strong", {}, "خانات العهدة"),
@@ -243,18 +268,19 @@ function newCustody() {
       editor.box),
     button("أنشئ العهدة", async () => {
       const kept = [...S.left, ...S.drops.map((d) => d.name)];
-      if (kept.includes(name.value.trim())) return toast("في جدولك ورقة لعهدة محذوفة بهذا الاسم. اختر اسمًا آخر، أو أعدها من الإعدادات.");
+      if (kept.includes(name.value.trim())) return fail("في جدولك ورقة لعهدة محذوفة بهذا الاسم. اختر اسمًا آخر، أو أعدها من الإعدادات.");
       const bad = core.custodyNameError(name.value, S.custodies.map((c) => c.name));
-      if (bad) return toast(bad);
+      if (bad) return fail(bad);
       const currencies = [...new Set(cur.value.split(/[،,]/).map((x) => x.trim()).filter(Boolean))];
-      if (!currencies.length || currencies.length > 8 || currencies.some((c) => c.length > 20)) return toast("اكتب عملة واحدة على الأقل.");
+      if (!currencies.length || currencies.length > 8 || currencies.some((c) => c.length > 20)) return fail("اكتب عملة واحدة على الأقل.");
       const cents = opening.value.trim() ? core.toCents(opening.value) : 0;
-      if (cents === null) return toast("الرصيد الافتتاحي ليس رقمًا صحيحًا.");
+      if (cents === null) return fail("الرصيد الافتتاحي ليس رقمًا صحيحًا.");
       if (!(await editor.flush())) return;
       const c = { id: core.newId(), name: name.value.trim(), currencies, fields };
       S.custodies.push(c);
       if (cents) S.entries.push(fresh({ custody: c.id, kind: "normal", direction: "receive", cents, currency: currencies[0], date: core.localDate(), statement: "رصيد افتتاحي", opening: true }));
       await save();
+      sound.play("success");
       sync();
       back("#/c/" + c.id);
     }),
@@ -263,37 +289,134 @@ function newCustody() {
 
 const fresh = (e) => ({ id: core.newId(), rev: 1, created: Date.now(), photo: false, sheet: "pending", tg: null, formOpened: false, ...e });
 
+const waitingPosts = (id) => S.entries.filter((e) => e.custody === id && ["pending", "failed", "uncertain"].includes(e.tg)).sort((a, b) => a.created - b.created);
+const canPost = (e) => !e.opening && !!S.telegram?.user && !!groupOf(e);
+
+/** زر يفتح الكاميرا أو الصور. والصورة تُحفظ مسودة، فلا تضيع إن أعاد الآيفون فتح التطبيق. */
+function photoButton(label, { camera, kind = "main", onpick }) {
+  const id = camera ? "shoot" : "choose";
+  return [h("label", { className: "btn " + kind, for: id }, label),
+    h("input", { type: "file", accept: "image/*", className: "file", id, ...(camera ? { capture: "environment" } : {}), onchange: async (ev) => {
+      const f = ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      try { await onpick(await shrink(f)); } catch (e) { fail(e.message); }
+    } })];
+}
+
 function custody(id) {
   const c = custodyOf(id);
-  if (!c) return [title("العهدة", "#/"), muted("لم توجد.")];
+  if (!c) return [title("العهدة", "#/"), muted("لم تعد هذه العهدة موجودة.")];
   const all = entriesOf(id);
-  const list = h("div", { className: "list" });
-  let limit = 40;
-  const search = h("input", { type: "search", placeholder: "ابحث في البيان والخانات", oninput: () => { limit = 40; draw(); } });
-  const draw = () => {
-    const found = all.filter((e) => [core.statementOf(e), ...Object.values(e.extra ?? {})].some((t) => t.includes(search.value.trim())));
-    list.replaceChildren(...found.slice(0, limit).map(entryRow),
-      ...(found.length > limit ? [button("المزيد", () => { limit += 40; draw(); }, "second")] : []),
-      ...(!found.length ? [muted(all.length ? "لا نتائج." : "لا عمليات بعد.")] : []));
-  };
-  draw();
+  const sums = core.summary(all, c.currencies);
+  const late = S.sheet?.ready ? all.filter((e) => e.sheet === "pending") : [];
+  const waiting = waitingPosts(id).length;
+  const invoice = async (photo) => { await store.putPhoto("draft", photo); go("#/invoice/" + id); };
   return [
     title(c.name, "#/"),
-    h("div", { className: "cards" }, core.summary(all, c.currencies).map((s) => card(
-      h("p", { className: "balance" }, ltr(core.money(s.balance)), " ", h("small", {}, s.currency)),
-      h("p", { className: "muted" }, "الوارد ", ltr(core.money(s.income)), " · المصروف ", ltr(core.money(s.spent)))))),
-    h("a", { className: "btn main", href: "#/new/" + id }, "عملية جديدة"),
-    all.length > 5 && search,
-    list,
+    card(muted("الرصيد الحالي"), balances(sums, true),
+      sums.map((s) => h("p", { className: "muted" }, s.currency + ": الوارد ", ltr(core.shown(s.income)), " · المصروف ", ltr(core.shown(s.spent)),
+        s.transfers !== 0 && [" · تحويل داخلي ", ltr(core.signed(s.transfers))]))),
+    h("div", { className: "pair" }, photoButton("تصوير فاتورة", { camera: true, onpick: invoice }), photoButton("رفع فاتورة", { onpick: invoice })),
+    h("a", { className: "btn second", href: "#/new/" + id }, "بلا فاتورة"),
+    S.sheet?.ready
+      ? external("أرسل الملف", `https://docs.google.com/spreadsheets/d/${S.sheet.id}/export?format=xlsx`)
+      : h("a", { className: "btn second", href: "#/sheet" }, "اربط جدول الإكسيل"),
+    late.length > 0 && card(h("strong", {}, `لم يصل إلى الجدول (${late.length})`), muted(late.find((e) => e.sheetError)?.sheetError ?? "جارٍ الإرسال إلى الجدول…"),
+      button("أعد المحاولة", (ev) => busy(ev.currentTarget, "جارٍ الإرسال…", sync), "second")),
+    waiting > 0 && h("a", { className: "card tap", href: "#/posts/" + id }, h("strong", {}, `لم يُرفع بعد (${waiting})`), muted("عمليات تنتظر «أنفِذ» لتُرفع إلى تليجرام")),
+    h("h2", {}, "آخر العمليات"),
+    !all.length && muted("لا عمليات بعد."),
+    all.slice(0, RECENT).map((e) => entryCard(e, () => actOn(e), "المس لتصحيحها أو إلغائها")),
+    h("a", { className: "btn second", href: "#/all/" + id }, "كل العمليات"),
+    muted("التصحيح والإلغاء لأي عملية، والإلغاء يطلب تأكيدك."),
     h("a", { className: "line", href: "#/links/" + id }, "إعدادات العهدة: الخانات والعملات والاستمارة والحذف", h("span", { className: "arrow" }, "‹")),
   ];
 }
 
-function entryRow(e) {
-  const sign = e.kind === "exchange" ? "" : e.direction === "receive" ? "+" : "-";
-  return h("a", { className: "entry", href: "#/e/" + e.id },
-    h("div", {}, h("span", {}, core.statementOf(e)), h("small", { className: "muted" }, ltr(e.date), core.KINDS[e.kind] && " · " + core.KINDS[e.kind], e.tg === "sent" && " · تليجرام ✓", S.sheet?.ready && e.sheet === "pending" && " · لم يصل إلى الجدول")),
-    h("b", { className: e.kind === "normal" ? e.direction : "" }, e.kind === "exchange" ? core.amountText(e) : [ltr(sign + core.money(e.cents)), " ", h("small", {}, e.currency)]));
+function entryCard(e, onclick, foot) {
+  const sign = e.direction === "receive" ? "+" : "−";
+  const facts = [core.KINDS[e.kind], e.photo ? "بصورة الفاتورة" : ""].filter(Boolean);
+  return h("button", { type: "button", className: "card tap", onclick },
+    h("div", { className: "top" },
+      h("div", {}, h("strong", {}, core.statementOf(e)), h("p", { className: "muted" }, facts.map((x) => x + " · "), ltr(e.date))),
+      e.kind === "exchange" ? h("b", { className: "wide" }, core.amountText(e)) : h("b", { className: tint(e.currency) }, ltr(sign + core.shown(e.cents)))),
+    muted(foot));
+}
+
+async function actOn(e) {
+  const pick = await dialog("هذه العملية", h("p", {}, core.statementOf(e) + " · " + core.amountText(e)), ["صحّحها", "ألغِها"]);
+  if (pick === 0) go("#/edit/" + e.id);
+  if (pick === 1) cancelEntry(e);
+}
+
+async function cancelEntry(e) {
+  const late = [e.tg === "sent" && "تليجرام", e.formOpened && "الاستمارة"].filter(Boolean).join(" و");
+  if (!(await sure("إلغاء هذه العملية؟", (e.photo ? "تُحذف من التطبيق ومن جدولك، ومعها صورة فاتورتها." : "تُحذف من التطبيق ومن جدولك.") + (late ? ` وما وصل إلى ${late} يبقى.` : ""), "ألغِها"))) return;
+  S.entries = S.entries.filter((x) => x !== e);
+  if (S.sheet) S.removed.push(e.id);
+  await save();
+  await store.dropPhoto(e.id);
+  sound.play("success");
+  sync();
+  back("#/c/" + e.custody);
+}
+
+/** ما يُعرف عن العملية: الجدول والاستمارة وتليجرام. */
+function marks(e) {
+  return [
+    !S.sheet?.ready ? "○ في جوالك فقط" : e.sheet === "done" ? "✓ في جدول الإكسيل" : "○ لم تصل إلى الجدول",
+    !e.opening && core.formApplies(e) && formOf(e) && (e.formOpened ? "✓ فُتحت استمارتها" : "○ لم تُفتح استمارتها من التطبيق"),
+    { sent: "✓ رُفعت إلى تليجرام", pending: "○ تنتظر الرفع إلى تليجرام", failed: "○ تنتظر الرفع إلى تليجرام", uncertain: "؟ انقطع رفعها، فتحقق في تليجرام" }[e.tg] ?? "○ لم تُرفع إلى تليجرام",
+  ].filter(Boolean);
+}
+
+/** الصورة تُقرأ من التخزين بعد رسم الشاشة. */
+function photoOf(e, share) {
+  const box = h("div", { className: "stack" });
+  if (e.photo) store.getPhoto(e.id).then((b) => {
+    if (!b) return;
+    const file = new File([b], "invoice.jpg", { type: "image/jpeg" });
+    box.append(h("img", { className: "photo", src: URL.createObjectURL(b), alt: "صورة الفاتورة" }),
+      share && navigator.canShare?.({ files: [file] }) ? button("احفظ الصورة أو شاركها", () => navigator.share({ files: [file] }).catch(() => {}), "second") : "");
+  });
+  return box;
+}
+
+function allEntries(id) {
+  const c = custodyOf(id);
+  if (!c) return custody(id);
+  const all = entriesOf(id);
+  const list = h("div", { className: "list" }), count = muted("");
+  let limit = 40;
+  const search = h("input", { type: "search", maxlength: 100, autocomplete: "off", oninput: () => { limit = 40; draw(); } });
+  const draw = () => {
+    const q = search.value.trim();
+    const found = all.filter((e) => [core.statementOf(e), ...Object.values(e.extra ?? {})].some((t) => t.includes(q)));
+    count.textContent = found.length ? `${found.length} ${q ? "نتيجة" : "عملية"}` : q ? "لا شيء بهذه الكلمات." : "لا عمليات بعد.";
+    list.replaceChildren(...found.slice(0, limit).map((e) => entryCard(e, () => openEntry(e), marks(e).join(" · "))),
+      ...(found.length > limit ? [button(`عرض المزيد (${found.length - limit})`, () => { limit += 40; draw(); }, "second")] : []));
+  };
+  draw();
+  return [title("كل العمليات", "#/c/" + id), muted(`${shortName(c.name)} · من الأحدث`), field("ابحث في البيان", search), count, list,
+    muted("لا يُمحى من الجدول إلا ما تلغيه أنت بنفسك.")];
+}
+
+async function openEntry(e) {
+  const acts = [["صحّحها", () => go("#/edit/" + e.id)]];
+  if (canPost(e) && !e.tg) acts.push(["ارفعها إلى تليجرام", async () => { e.tg = "pending"; await save(); go("#/post/" + e.id); }]);
+  if (["pending", "failed", "uncertain"].includes(e.tg)) acts.push(["لم يُرفع بعد", () => go("#/posts/" + e.custody)]);
+  if (!e.opening && core.formApplies(e) && formOf(e)) acts.push(["الاستمارة", () => go("#/fill/" + e.id)]);
+  acts.push(["ألغِها", () => cancelEntry(e)], ["تم", () => {}]);
+  const pick = await dialog(core.statementOf(e), [
+    h("p", {}, ltr(e.date), " · ", core.amountText(e)),
+    Object.entries(e.extra ?? {}).map(([n, v]) => h("p", {}, h("span", { className: "muted" }, n + ": "), v)),
+    marks(e).map(muted),
+    S.sheet?.ready && e.sheet === "pending" && e.sheetError && h("p", { className: "warn" }, e.sheetError),
+    e.tg === "sent" && muted("تصحيحها لا يغيّر الرسالة التي رُفعت إلى تليجرام."),
+    photoOf(e, true),
+  ], acts.map(([t]) => t));
+  await acts[pick]?.[1]();
 }
 
 // ما كُتب ولم يُسجَّل يبقى إن أغلق الآيفون التطبيق أثناء التصوير.
@@ -304,7 +427,7 @@ function currencyAdder(c, done) {
   const name = h("input", { maxlength: 20, autocomplete: "off", placeholder: "مثل: دولار" });
   return [field("عملة جديدة", name), button("أضف العملة", async () => {
     const bad = core.currencyError(name.value, c.currencies);
-    if (bad) return toast(bad);
+    if (bad) return fail(bad);
     c.currencies.push(name.value.trim());
     await save();
     done();
@@ -323,15 +446,21 @@ function currenciesCard(c) {
     currencyAdder(c, render));
 }
 
-function entryForm(custodyId, old) {
-  const c = custodyOf(custodyId);
-  if (!c) return custody(custodyId);
+function entryForm(custodyId, { old, invoice } = {}) {
+  if (!custodyOf(custodyId)) return custody(custodyId);
   const saved = !old && readDraft();
   const d = old
     ? { ...old, amount: String(old.cents / 100), toAmount: old.toCents ? String(old.toCents / 100) : "" }
-    : { kind: "normal", direction: "pay", currency: c.currencies[0], toCurrency: c.currencies[1], date: core.localDate(), statement: "", amount: "", toAmount: "", ...(saved?.custody === custodyId ? saved : {}) };
+    : { kind: "normal", direction: null, currency: null, toCurrency: null, date: core.localDate(), statement: "", amount: "", toAmount: "", ...(saved?.custody === custodyId ? saved : {}), custody: custodyId };
   d.extra = { ...d.extra };
-  const fields = c.fields ?? [];
+  let photo = null;
+  const cur = () => custodyOf(d.custody);
+  const submit = button("", (ev) => record(ev.currentTarget));
+  const keep = () => {
+    if (!old) localStorage.setItem(draftKey, JSON.stringify(d));
+    const ex = d.kind === "exchange";
+    submit.disabled = !((ex || d.direction) && d.currency && d.amount.trim() && d.date && (ex ? d.toAmount.trim() && d.toCurrency : d.statement.trim()));
+  };
   const extraInput = (f) => {
     const on = (ev) => { d.extra[f.name] = ev.target.value; keep(); };
     const now = d.extra[f.name] ?? "";
@@ -340,150 +469,152 @@ function entryForm(custodyId, old) {
     const all = now && !f.options.includes(now) ? [now, ...f.options] : f.options;
     return h("select", { onchange: on }, h("option", { value: "" }, "—"), all.map((o) => h("option", { value: o, ...(o === now ? { selected: true } : {}) }, o)));
   };
-  let photo = null;
-  const keep = () => { if (!old) localStorage.setItem(draftKey, JSON.stringify({ ...d, custody: custodyId })); };
-  const input = (key, props) => h("input", { value: d[key], autocomplete: "off", oninput: (ev) => { d[key] = ev.target.value; keep(); }, ...props });
-  const body = h("div", { className: "stack" });
+  const body = h("div", { className: "form" });
   const preview = h("div");
-  const pick = h("input", { type: "file", accept: "image/*", className: "file", id: "photo", onchange: async (ev) => {
-    const f = ev.target.files[0];
-    if (!f) return;
-    try {
-      photo = await shrink(f);
-      preview.replaceChildren(h("img", { className: "photo", src: URL.createObjectURL(photo), alt: "صورة الفاتورة" }));
-    } catch (e) { toast(e.message); }
-  } });
-  // قبض ودفع وتحويل داخلي وتصريف عملة في صف واحد، كما في الأصل.
+  const showPhoto = (b) => { photo = b; preview.replaceChildren(h("img", { className: "photo", src: URL.createObjectURL(b), alt: "صورة الفاتورة" })); };
+  if (invoice) store.getPhoto("draft").then((b) => b && showPhoto(b));
+  else if (old) preview.append(photoOf(old));
   const pickType = (v) => {
-    if (v === "transfer" || v === "exchange") d.kind = v; else { d.kind = "normal"; d.direction = v; }
-    keep();
+    if (v === "transfer" || v === "exchange") { d.kind = v; if (v === "exchange") d.direction = "pay"; } else { d.kind = "normal"; d.direction = v; }
     draw();
   };
-  const rate = h("p", { className: "muted" });
+  const rate = muted("");
   const showRate = () => {
     // من الجهة التي يكون فيها السعر أكبر من واحد: «42.00 ليرة لكل 1 دولار» لا «0.02 دولار لكل 1 ليرة».
-    const out = core.exchangeRate(d.amount, d.toAmount), back = core.exchangeRate(d.toAmount, d.amount);
-    rate.textContent = !out ? "" : Number(out) >= 1 ? `السعر: ${out} ${d.toCurrency} لكل 1 ${d.currency}` : `السعر: ${back} ${d.currency} لكل 1 ${d.toCurrency}`;
+    const out = core.exchangeRate(d.amount, d.toAmount), inverse = core.exchangeRate(d.toAmount, d.amount);
+    rate.textContent = !out ? "" : Number(out) >= 1 ? `السعر: ${out} ${d.toCurrency} لكل 1 ${d.currency}` : `السعر: ${inverse} ${d.currency} لكل 1 ${d.toCurrency}`;
   };
-  const amount = (label, key) => field(label, input(key, { inputmode: "decimal", placeholder: "0", oninput: (ev) => { d[key] = ev.target.value; keep(); showRate(); } }));
-  const pickCurrency = (key, list) => list.length > 1 && choice(list.map((x) => [x, x]), d[key], (v) => { d[key] = v; keep(); draw(); });
+  const amount = (label, key) => field(label, h("input", { value: d[key], inputmode: "decimal", autocomplete: "off", maxlength: 20, oninput: (ev) => { d[key] = ev.target.value; keep(); showRate(); } }));
+  const pickCurrency = (key, list) => list.length > 1 && choice(list.map((x) => [x, x]), d[key], (v) => { d[key] = v; draw(); });
   const draw = () => {
-    const ex = d.kind === "exchange";
+    const c = cur(), ex = d.kind === "exchange";
+    if (!c.currencies.includes(d.currency)) d.currency = c.currencies.length === 1 ? c.currencies[0] : null;
     const others = c.currencies.filter((x) => x !== d.currency);
-    if (ex && !others.includes(d.toCurrency)) d.toCurrency = others[0];
+    if (ex && !others.includes(d.toCurrency)) d.toCurrency = (d.currency && others[0]) || null;
+    submit.textContent = old ? "احفظ التصحيح" : `سجّل في «${shortName(c.name)}»`;
     showRate();
     body.replaceChildren(...[
+      !old && S.custodies.length > 1 && [h("h2", {}, "في أي عهدة؟"), choice(S.custodies.map((x) => [x.id, shortName(x.name)]), d.custody, (v) => { d.custody = v; d.extra = {}; draw(); })],
       h("div", { className: "types" }, choice([["receive", "قبض"], ["pay", "دفع"], ["transfer", "تحويل داخلي"], ["exchange", "تصريف عملة"]], d.kind === "normal" ? d.direction : d.kind, pickType)),
-      d.kind === "transfer" && [
-        choice([["pay", "إلى حساب لي (يُنقص)"], ["receive", "من حساب لي (يزيد)"]], d.direction, (v) => { d.direction = v; keep(); }),
-        muted("يغيّر الرصيد، ولا يُحسب في الوارد ولا المصروف، لأنه بين حساباتك أنت."),
-      ],
+      d.kind === "transfer" && choice([["pay", "إلى حساب لي (يُنقص)"], ["receive", "من حساب لي (يزيد)"]], d.direction, (v) => { d.direction = v; keep(); }),
       pickCurrency("currency", c.currencies),
-      amount(ex ? `كم صرفت من ال${d.currency}؟` : "المبلغ", "amount"),
-      ex && (others.length ? [
+      !d.currency && muted(ex ? "اختر العملة التي صرفتها." : "اختر العملة."),
+      h("div", { className: "pair" },
+        amount(ex && d.currency ? `كم صرفت من ال${d.currency}؟` : d.currency ? `المبلغ (${d.currency})` : "المبلغ", "amount"),
+        field("التاريخ", h("input", { type: "date", value: d.date, oninput: (ev) => { d.date = ev.target.value; keep(); } }))),
+      ex && !others.length && [muted("التصريف يحتاج عملة ثانية في هذه العهدة."), currencyAdder(c, draw)],
+      ex && d.currency && others.length > 0 && [
         pickCurrency("toCurrency", others),
         amount(`كم استلمت مقابلها بال${d.toCurrency}؟`, "toAmount"),
         rate,
-        muted("يُكتب في الجدول سطران: ما صرفته يخرج، وما استلمته يدخل."),
-      ] : [muted("التصريف يحتاج عملة ثانية في هذه العهدة."), currencyAdder(c, draw)]),
-      field(ex ? "البيان (اختياري)" : "البيان", h("textarea", { rows: 2, maxlength: core.MAX_STATEMENT, value: d.statement, oninput: (ev) => { d.statement = ev.target.value; keep(); } })),
-      field("التاريخ", input("date", { type: "date" })),
-      fields.map((f) => field(f.name, extraInput(f))),
+        muted("يُكتب في الجدول سطران: ما صرفته يخرج، وما استلمته يدخل، ويُحسبان في الوارد والمصروف."),
+      ],
+      d.kind === "transfer" && muted("التحويل الداخلي يغيّر الرصيد، ولا يُحسب في «الوارد» ولا «المصروف»، لأنه بين حساباتك أنت."),
+      field(ex ? "البيان (اختياري)" : "البيان: ما هذه العملية؟", h("textarea", { rows: 1, maxlength: core.MAX_STATEMENT, value: d.statement, oninput: (ev) => { d.statement = ev.target.value; keep(); } })),
+      (c.fields ?? []).map((f) => field(f.name, extraInput(f))),
     ].flat(9).filter(Boolean));
+    keep();
+  };
+  const record = async (btn) => {
+    const ex = d.kind === "exchange";
+    const next = {
+      kind: d.kind, direction: ex ? "pay" : d.direction, currency: d.currency, date: d.date, statement: d.statement.trim(),
+      cents: core.toCents(d.amount), toCents: ex ? core.toCents(d.toAmount) : null, toCurrency: ex ? d.toCurrency : null,
+    };
+    const { extra, error } = core.cleanExtra(d.extra, cur().fields ?? []);
+    const bad = core.entryError(next) ?? error;
+    if (bad) return fail(bad);
+    next.extra = extra;
+    await busy(btn, "جارٍ التسجيل…", async () => {
+      const e = old ? Object.assign(old, next, { rev: old.rev + 1, sheet: "pending" }) : fresh({ ...next, custody: d.custody });
+      if (photo) { await store.putPhoto(e.id, photo); e.photo = true; }
+      if (!old) { S.entries.push(e); if (canPost(e)) e.tg = "pending"; }
+      await save();
+      if (!old) { localStorage.removeItem(draftKey); if (invoice) await store.dropPhoto("draft"); }
+      sound.play("success");
+      navigator.storage?.persist?.();
+      sync();
+      startSteps(e, !!old);
+    });
   };
   draw();
-  return [title(old ? "تصحيح العملية" : "عملية جديدة", old ? "#/e/" + old.id : "#/c/" + custodyId), card(
-    body,
-    h("label", { className: "btn second", for: "photo" }, old?.photo ? "بدّل صورة الفاتورة" : "صوّر الفاتورة أو اخترها"), pick, preview,
-    button(old ? "احفظ التصحيح" : "سجّل", async (ev) => {
-      const next = {
-        kind: d.kind, direction: d.kind === "exchange" ? "pay" : d.direction, currency: d.currency, date: d.date, statement: d.statement.trim(),
-        cents: core.toCents(d.amount), toCents: d.kind === "exchange" ? core.toCents(d.toAmount) : null, toCurrency: d.kind === "exchange" ? d.toCurrency : null,
-      };
-      const { extra, error } = core.cleanExtra(d.extra, fields);
-      const bad = core.entryError(next) ?? error;
-      if (bad) return toast(bad);
-      next.extra = extra;
-      await busy(ev.currentTarget, "جارٍ الحفظ…", async () => {
-        const e = old ? Object.assign(old, next, { rev: old.rev + 1, sheet: "pending" }) : fresh({ ...next, custody: custodyId });
-        if (photo) { await store.putPhoto(e.id, photo); e.photo = true; }
-        if (!old) S.entries.push(e);
-        await save();
-        localStorage.removeItem(draftKey);
-        navigator.storage?.persist?.();
-        sync();
-        back("#/e/" + e.id);
-      });
-    }),
-  )];
+  return [title(old ? "تصحيح العملية" : invoice ? "فاتورة" : "عملية بلا فاتورة", "#/c/" + custodyId),
+    (invoice || old) && preview,
+    old && photoButton(old.photo ? "بدّل صورة الفاتورة" : "أضف صورة الفاتورة", { kind: "second", onpick: showPhoto }),
+    body, submit];
 }
 
-function entry(id) {
-  const e = S.entries.find((x) => x.id === id);
-  if (!e) return [title("العملية", "#/"), muted("أُلغيت هذه العملية.")];
-  const c = custodyOf(e.custody);
-  const photoBox = h("div");
-  if (e.photo) store.getPhoto(id).then((b) => {
-    if (!b) return;
-    const file = new File([b], "invoice.jpg", { type: "image/jpeg" });
-    photoBox.replaceChildren(h("img", { className: "photo", src: URL.createObjectURL(b), alt: "صورة الفاتورة" }),
-      navigator.canShare?.({ files: [file] }) ? button("احفظ الصورة أو شاركها", () => navigator.share({ files: [file] }).catch(() => {}), "plain") : "");
-  });
-  return [
-    title(core.statementOf(e), "#/c/" + e.custody),
-    card(
-      h("p", { className: "balance" }, core.amountText(e)),
-      h("p", { className: "muted" }, [e.kind === "normal" ? core.kindWord(e) : core.KINDS[e.kind], " · ", ltr(e.date), " · ", c.name]),
-      Object.entries(e.extra ?? {}).map(([n, v]) => h("p", {}, h("span", { className: "muted" }, n + ": "), v)),
-      photoBox,
-    ),
-    sheetCard(e), e.opening ? null : formCard(e, c), telegramCard(e),
-    h("div", { className: "pair" },
-      h("a", { className: "btn second", href: "#/edit/" + id }, "صحّحها"),
-      button("ألغِ العملية", async () => {
-        if (!confirm("تُحذف العملية وصورتها من التطبيق ومن جدولك. وما أُرسل إلى تليجرام أو الاستمارة يبقى. متأكد؟")) return;
-        S.entries = S.entries.filter((x) => x !== e);
-        if (S.sheet) S.removed.push(id);
-        await save();
-        await store.dropPhoto(id);
-        sync();
-        back("#/c/" + e.custody);
-      }, "danger")),
-  ];
-}
+// --- بعد التسجيل: الاستمارة، ثم تليجرام، ثم «سُجّلت» كما في الأصل ---
 
-function sheetCard(e) {
-  if (!S.sheet?.ready) return card(h("strong", {}, "جدول الإكسيل"), muted("محفوظة في جوالك فقط."), h("a", { className: "btn second", href: "#/sheet" }, "اربط جدولك"));
-  return card(h("strong", {}, "جدول الإكسيل"), e.sheet === "done" ? h("p", {}, "✓ وصلت إلى الجدول") : [
-    h("p", {}, e.sheetError ?? "جارٍ الإرسال إلى الجدول…"), button("أعد المحاولة", (ev) => busy(ev.currentTarget, "جارٍ الإرسال…", sync), "second")]);
+let trail = null;
+function startSteps(e, edited) {
+  const form = !e.opening && core.formApplies(e) && formOf(e) && !(edited && e.formOpened);
+  const post = !edited && e.tg === "pending";
+  trail = { id: e.id, left: [form && "fill", post && "post", "done"].filter(Boolean), total: 1 + !!form + !!post, at: 2 };
+  back(`#/${trail.left[0]}/${e.id}`);
+}
+function nextStep(e) {
+  if (trail?.id !== e.id) return back("#/all/" + e.custody);
+  trail.left.shift();
+  trail.at++;
+  back(`#/${trail.left[0]}/${e.id}`);
+}
+const stepNote = (e, text) => muted(trail?.id === e.id ? `الخطوة ${trail.at} من ${trail.total} · ${text}` : core.statementOf(e));
+const entryById = (id) => S.entries.find((e) => e.id === id);
+const goneEntry = () => [title("العملية", "#/"), muted("أُلغيت هذه العملية.")];
+const table = (rows) => h("div", { className: "table" }, rows.map(([k, v]) => h("div", {}, h("span", { className: "muted" }, k), h("b", {}, v))));
+
+function doneScreen(id) {
+  const e = entryById(id);
+  if (!e) return goneEntry();
+  return [title(e.photo ? "فاتورة" : "عملية بلا فاتورة", "#/c/" + e.custody),
+    h("h2", { className: "good" }, `سُجّلت في «${shortName(custodyOf(e.custody).name)}».`),
+    S.sheet?.ready
+      ? e.sheet === "done" ? muted("✓ وصلت إلى جدول الإكسيل") : [muted(e.sheetError ?? "جارٍ الإرسال إلى الجدول…"), e.sheetError && button("أعد المحاولة", (ev) => busy(ev.currentTarget, "جارٍ الإرسال…", sync), "second")]
+      : muted("محفوظة في جوالك فقط، حتى تربط جدول الإكسيل."),
+    button("تم", () => back("#/c/" + e.custody)),
+    button("ألغِ هذه العملية", () => cancelEntry(e), "second")];
 }
 
 // ما اختاره لأسئلة الاستمارة يبقى إن أُعيد رسم الشاشة.
 const formAnswers = new Map();
 
-function formCard(e, c) {
-  const form = formOf(e);
-  if (!core.formApplies(e)) return null;
-  if (!form) return card(h("strong", {}, "الاستمارة"), h("a", { className: "btn second", href: "#/form" }, "أضف رابط الاستمارة"));
-  const answers = formAnswers.get(e.id) ?? {};
-  formAnswers.set(e.id, answers);
-  const link = external("", "#", "main", async () => { e.formOpened = true; await save(); });
+function fillScreen(id) {
+  const e = entryById(id);
+  if (!e) return goneEntry();
+  const form = formOf(e), c = custodyOf(e.custody);
+  if (!form) return [title("الاستمارة", "#/all/" + c.id), h("a", { className: "btn second", href: "#/form" }, "أضف رابط الاستمارة")];
+  const asks = form.fields.filter((f) => f.role === "ask")
+    .map((f) => ({ ...f, list: (f.options ?? "").split("\n").map((x) => x.trim()).filter(Boolean) }));
+  if (!formAnswers.has(id)) formAnswers.set(id, Object.fromEntries(asks.map((f) => [f.key, core.suggest(f.list, core.statementOf(e)) ?? ""])));
+  const answers = formAnswers.get(id);
+  const link = external("", "#", "main", async () => { opened.add(id); e.formOpened = true; await save(); setTimeout(render, 300); });
   const update = () => { link.href = core.formUrl(form, e, c.name, answers); };
-  link.textContent = form.fields.length ? "افتح الاستمارة معبّأة" : "افتح الاستمارة";
   update();
-  return card(h("strong", {}, "الاستمارة"),
-    e.formOpened && muted("فُتحت من قبل. ولا يعرف التطبيق هل أرسلتها."),
-    form.fields.filter((f) => f.role === "ask").map((f) => {
-      const options = (f.options ?? "").split("\n").map((x) => x.trim()).filter(Boolean);
-      const set = (ev) => { answers[f.key] = ev.target.value; update(); };
-      return field(f.label || f.sample || "سؤال", options.length
-        ? h("select", { onchange: set }, h("option", { value: "" }, "اختر"), options.map((o) => h("option", { value: o, ...(answers[f.key] === o ? { selected: true } : {}) }, o)))
-        : h("input", { oninput: set, autocomplete: "off", value: answers[f.key] ?? "" }));
+  const sent = opened.has(id);
+  link.textContent = sent ? "افتحها مرة أخرى" : "إرسال";
+  if (sent) link.className = "btn second";
+  const rows = core.formRows(form, e, c.name);
+  return [title("الاستمارة", "#/c/" + c.id), stepNote(e, "بعد التسجيل في العهدة"),
+    rows.length > 0 && table(rows),
+    asks.map((f) => {
+      const name = f.label || f.sample || "سؤال";
+      if (!f.list.length) return field(name, h("input", { autocomplete: "off", maxlength: 300, value: answers[f.key] ?? "", oninput: (ev) => { answers[f.key] = ev.target.value; update(); } }));
+      const hint = core.suggest(f.list, core.statementOf(e));
+      const pills = h("div", { className: "pills", role: "group", "aria-label": name });
+      const draw = () => pills.replaceChildren(...f.list.map((o) => h("button", { type: "button", "aria-pressed": String(answers[f.key] === o), onclick: () => { answers[f.key] = o; update(); draw(); } }, o === hint ? o + " ★" : o)));
+      draw();
+      return [h("h2", {}, name + (hint ? " · ★ مقترح من البيان" : "")), pills];
     }),
-    link,
     !form.fields.length && button("انسخ تفاصيل العملية", () => copy(core.telegramText(e)), "second"),
-    muted("راجعها ثم اضغط «إرسال» في صفحة جوجل. وصورة الفاتورة ترفقها هناك بيدك."));
+    e.photo && [muted("صورة الفاتورة ترفقها أنت في الاستمارة. احفظها في صور جوالك أولًا:"), photoOf(e, true)],
+    sent ? [muted("فُتحت الاستمارة في المتصفح. راجعها واضغط «إرسال» فيها، ثم ارجع."), button("تم", () => nextStep(e)), link] : [
+      e.formOpened && h("p", { className: "warn" }, "فُتحت استمارتها من قبل. ولا يعرف التطبيق هل أرسلتها."),
+      h("div", { className: "two" }, link, button("الإكسيل فقط", () => nextStep(e), "second")),
+      muted("«الإكسيل فقط»: تبقى العملية مسجّلة في العهدة، ولا تُفتح الاستمارة."),
+    ]];
 }
+const opened = new Set();
 
 // المكتبة كبيرة، فلا تُحمَّل إلا عند الحاجة إلى تليجرام.
 async function tg(method, ...args) {
@@ -496,38 +627,88 @@ async function tg(method, ...args) {
   }
 }
 
-function telegramCard(e) {
-  const group = groupOf(e);
-  if (!group || !S.telegram?.user) return card(h("strong", {}, "تليجرام"), h("a", { className: "btn second", href: "#/telegram" }, group ? "سجّل الدخول" : "اربط حسابك ومجموعتك"));
-  const send = button(e.tg === "sent" ? "أرسلها مرة أخرى" : "أرسل", (ev) => {
-    if (e.tg === "sent" && !confirm("أُرسلت من قبل. تُرسل مرة أخرى؟")) return;
-    return busy(ev.currentTarget, "جارٍ الإرسال…", async () => {
-      const photo = e.photo ? await store.getPhoto(e.id) : null;
-      if (e.tg === "sent") e.sendId = null;
-      e.sendId ??= core.sendId();
-      try {
-        // تُعلَّم قبل الإرسال، فإن أُغلق التطبيق في أثنائه لم تُعد وحدها.
-        await tg("send", group, core.telegramText(e), photo, e.sendId, async () => { e.tg = "uncertain"; await save(); });
-        e.tg = "sent";
-      } catch (err) {
-        if (err.code === "RANDOM_ID_DUPLICATE") { e.tg = "sent"; return; }
-        if (err.code) e.tg = null;
-        throw err;
-      } finally {
-        await save();
-        if (location.hash === "#/e/" + e.id) setTimeout(render);
-      }
-    });
-  }, e.tg === "sent" ? "second" : "main");
-  return card(h("strong", {}, "تليجرام"),
-    muted(`من حسابك (${S.telegram.user}) إلى: ${group.title}`),
-    h("pre", {}, core.telegramText(e)),
-    e.photo && muted("ومعها صورة الفاتورة."),
-    e.tg === "sent" && h("p", {}, "✓ أُرسلت"),
-    e.tg === "uncertain" ? [
-      h("p", { className: "warn" }, "انقطع الاتصال أثناء الإرسال، فقد تكون وصلت. راجع المجموعة."),
-      h("div", { className: "pair" }, button("وصلت", async () => { e.tg = "sent"; await save(); render(); }, "second"), button("لم تصل", async () => { e.tg = null; await save(); render(); }, "second")),
-    ] : send);
+async function sendPost(e) {
+  const photo = e.photo ? await store.getPhoto(e.id) : null;
+  e.sendId ??= core.sendId();
+  try {
+    // تُعلَّم قبل الإرسال، فإن أُغلق التطبيق في أثنائه لم تُعد وحدها.
+    await tg("send", groupOf(e), core.telegramText(e), photo, e.sendId, async () => { e.tg = "uncertain"; await save(); });
+    e.tg = "sent";
+  } catch (err) {
+    if (err.code === "RANDOM_ID_DUPLICATE") { e.tg = "sent"; return; }
+    if (err.code) e.tg = "failed";
+    throw err;
+  } finally { await save(); }
+}
+
+/** «المجموعة · الموضوع» محفوظة نصًّا واحدًا، والموضوع آخرها. */
+function destination(e) {
+  const g = groupOf(e), text = g?.title ?? "—";
+  const cut = g?.topic ? text.lastIndexOf(" · ") : -1;
+  return cut < 0 ? [text, null] : [text.slice(0, cut), text.slice(cut + 3)];
+}
+
+function postPreview(e) {
+  const [group, topic] = destination(e);
+  const bubble = h("div", {}, h("p", {}, core.telegramText(e)));
+  if (e.photo) store.getPhoto(e.id).then((b) => b && bubble.prepend(h("img", { src: URL.createObjectURL(b), alt: "صورة الفاتورة" })));
+  return h("div", { className: "tg" }, h("span", {}, "# " + (topic ?? group)), bubble);
+}
+const POST_STATUS = {
+  failed: "لم يقبلها تليجرام في المرة السابقة، فيمكن إعادتها.",
+  uncertain: "انقطع الاتصال أثناء رفعها، فقد تكون وصلت. تحقق في المجموعة أولًا.",
+};
+
+function postScreen(id) {
+  const e = entryById(id);
+  if (!e) return goneEntry();
+  const top = [title("الرفع إلى تليجرام", "#/c/" + e.custody), stepNote(e, trail?.left.length && trail.total === 3 ? "بعد الاستمارة" : "بعد التسجيل في العهدة")];
+  if (!canPost(e)) return [top, h("a", { className: "btn second", href: "#/telegram" }, "اربط حسابك ومجموعتك")];
+  const [group, topic] = destination(e);
+  const view = [postPreview(e), table([["المجموعة", group], ...(topic ? [["الموضوع", topic]] : []), ["يُرسل باسم", S.telegram.user]])];
+  if (e.tg === "sent") return [top, view, h("p", { className: "good" }, "رُفعت العملية إلى تليجرام."), button("تم", () => nextStep(e))];
+  if (e.tg === "uncertain") return [top, view, h("p", { className: "warn" }, POST_STATUS.uncertain), button("تم", () => nextStep(e)), h("a", { className: "btn second", href: "#/posts/" + e.custody }, "لم يُرفع بعد")];
+  return [top, view,
+    e.tg === "failed" && h("p", { className: "warn" }, POST_STATUS.failed),
+    muted("لا يُرسل شيء إلا بضغطك «أنفِذ». وما تؤجّله يبقى في «لم يُرفع بعد» في صفحة العهدة."),
+    h("div", { className: "two" },
+      button("أنفِذ", (ev) => busy(ev.currentTarget, "جارٍ الرفع…", async () => {
+        try { await sendPost(e); sound.play("success"); } finally { if (location.hash === "#/post/" + id) setTimeout(render); }
+      })),
+      button("لاحقًا", () => nextStep(e), "second"))];
+}
+
+function postsScreen(id) {
+  const list = waitingPosts(id);
+  const top = [title("لم يُرفع بعد", "#/c/" + id), muted("كل عملية إلى موضوع عهدتها في تليجرام")];
+  if (!list.length) return [top, muted("كل العمليات رُفعت.")];
+  const linked = canPost(list[0]);
+  const ready = list.filter((e) => e.tg !== "uncertain");
+  return [top,
+    list.map((e) => h("button", { type: "button", className: "card tap", onclick: () => openPost(e) },
+      h("strong", {}, `${core.statementOf(e)} · ${core.amountText(e)}`),
+      h("p", { className: "muted" }, ltr(e.date), (e.photo ? " · بصورة الفاتورة" : " · بلا فاتورة") + ` · إلى «${destination(e).filter(Boolean).at(-1)}»`),
+      POST_STATUS[e.tg] && h("p", { className: "warn" }, POST_STATUS[e.tg]))),
+    muted("كل عملية رسالة مستقلة، بالترتيب من الأقدم. وتلمس أي عملية لترى رسالتها أو تزيلها من القائمة."),
+    !linked ? h("a", { className: "btn second", href: "#/telegram" }, "اربط حسابك ومجموعتك")
+      : ready.length > 0 && button(`أنفِذ رفع ${ready.length}`, (ev) => busy(ev.currentTarget, "جارٍ الرفع…", async () => {
+        let sent = 0;
+        try {
+          for (const e of ready) { await sendPost(e); sent++; }
+          sound.play("success");
+          toast(sent === 1 ? "رُفعت العملية إلى تليجرام." : `رُفعت ${sent} عمليات إلى تليجرام.`);
+        } catch (e) { throw new Error((sent ? `رُفع ${sent}، ثم توقف: ` : "") + e.message); } finally { if (location.hash === "#/posts/" + id) setTimeout(render); }
+      }))];
+}
+
+async function openPost(e) {
+  const cut = e.tg === "uncertain";
+  const pick = await dialog("رسالة العملية", [postPreview(e), POST_STATUS[e.tg] && muted(POST_STATUS[e.tg])],
+    cut ? ["لم تصل، أعدها للقائمة", "وصلت، أزلها"] : ["تم", "أزلها دون رفع"]);
+  if (pick == null || (!cut && pick === 0)) return;
+  e.tg = cut ? (pick === 0 ? "pending" : "sent") : null;
+  await save();
+  render();
 }
 
 function settings() {
@@ -595,6 +776,7 @@ function themeScreen() {
   range.addEventListener("input", () => resize(range.value));
   show();
   return [title("الثيم", "#/settings"),
+    h("div", { className: "look" }, h("b", { "aria-hidden": "true" }, "ع"), h("div", {}, h("strong", {}, "معاينة"), h("p", {}, "يتغير معه كل التطبيق"))),
     card(h("strong", {}, "الوضع"), choice([["light", "فاتح"], ["dark", "داكن"], ["system", "حسب الجوال"]], t.mode, (mode) => set({ mode }))),
     card(h("strong", {}, "الألوان"), h("div", { className: "swatches" }, theme.PALETTES.map((p) => {
       const c = theme.tones({ ...t, palette: p.id });
@@ -604,11 +786,48 @@ function themeScreen() {
     card(h("strong", {}, "حجم الخط"), size, h("div", { className: "size" },
       button("أ-", () => resize(Number(range.value) - 0.05), "second", { "aria-label": "صغّر الخط" }), range,
       button("أ+", () => resize(Number(range.value) + 0.05), "second", { "aria-label": "كبّر الخط" }))),
+    fontCard(),
+    card(h("strong", {}, "الأصوات"), choice([["on", "مائي"], ["off", "بلا أصوات"]], sound.on() ? "on" : "off", (v) => { sound.set(v === "on"); sound.play("tap"); })),
     button("إعادة الثيم الافتراضي", () => set(theme.DEFAULT), "second")];
 }
 
+// رخصة خط ثمانية تمنع رفع ملفه على موقع، فيختاره صاحبه من جواله ويبقى فيه.
+const WEIGHTS = [400, 500, 700];
+const weightOf = (name) => (/bold|black/i.test(name) ? 700 : /medium/i.test(name) ? 500 : 400);
+async function loadFont() {
+  let found = 0;
+  for (const weight of WEIGHTS) {
+    const file = await store.getPhoto("font-" + weight);
+    if (!file) continue;
+    try { document.fonts.add(await new FontFace("Mine", await file.arrayBuffer(), { weight: String(weight) }).load()); found++; } catch { /* ملف تالف: يبقى خط الجوال. */ }
+  }
+  hasFont = found > 0;
+  document.body.classList.toggle("own-font", hasFont);
+}
+let hasFont = false;
+const dropFont = async () => { for (const w of WEIGHTS) await store.dropPhoto("font-" + w); document.fonts.clear(); };
+
+function fontCard() {
+  const pick = h("input", { type: "file", multiple: true, className: "file", id: "font", onchange: async (ev) => {
+    const files = [...ev.target.files];
+    try {
+      for (const f of files) await new FontFace("Check", await f.arrayBuffer()).load();
+    } catch { return fail("هذا ليس ملف خط. اختر ملفات تنتهي بـ otf أو ttf."); }
+    if (!files.length) return;
+    await dropFont();
+    for (const f of files) await store.putPhoto("font-" + weightOf(f.name), f);
+    await loadFont();
+    render();
+  } });
+  return card(h("strong", {}, "الخط"),
+    muted(hasFont ? "✓ خط من جوالك" : "خط الجوال. ولخط ثمانية كالأصل: نزّله من موقعه الرسمي، ثم اختر هنا ملفي Regular وBold معًا."),
+    !hasFont && external("موقع خط ثمانية", "https://font.thmanyah.com"),
+    h("label", { className: "btn second", for: "font" }, hasFont ? "بدّل الخط" : "اختر ملفات الخط"), pick,
+    hasFont && button("ارجع إلى خط الجوال", async () => { await dropFont(); await loadFont(); render(); }, "plain"));
+}
+
 async function accept(got) {
-  if (S.sheet?.id && S.sheet.id !== got.id && !confirm("هذا الجهاز مربوط بجدول آخر. ستُكتب عملياته كلها في الجدول الجديد. متأكد؟")) return;
+  if (S.sheet?.id && S.sheet.id !== got.id && !(await sure("تغيير الجدول؟", "هذا الجهاز مربوط بجدول آخر. ستُكتب عملياته كلها في الجدول الجديد.", "بدّله"))) return;
   const { name, v = 1 } = await sheetCall(got, { action: "ping" });
   if (S.sheet?.id !== got.id) {
     S.removed = [];
@@ -703,9 +922,9 @@ function sheetScreen() {
       link,
       button("احفظ الرابط", async () => {
         const next = core.sheetIdOf(link.value);
-        if (!next) return toast("هذا ليس رابط جدول من جداول جوجل.");
+        if (!next) return fail("هذا ليس رابط جدول من جداول جوجل.");
         if (next !== id) {
-          if (S.sheet?.ready && !confirm("الجدول الجديد غير السابق. ستُكتب فيه كل العمليات بعد ربطه. متأكد؟")) return;
+          if (S.sheet?.ready && !(await sure("تغيير الجدول؟", "الجدول الجديد غير السابق. ستُكتب فيه كل العمليات بعد ربطه.", "بدّله"))) return;
           S.sheet = { id: next, link: link.value.trim(), key: core.newId() + core.newId(), script: null, ready: false };
           S.removed = [];
           S.left = [];
@@ -762,12 +981,12 @@ function formScreen(custodyId) {
       link,
       button(now ? "بدّل الرابط" : "احفظ الرابط", () => {
         const { form, error } = core.parseForm(link.value, currencies, names);
-        if (error) return toast(error);
+        if (error) return fail(error);
         return set(form);
       })),
     now && card(h("strong", {}, "✓ الرابط الحالي"), h("p", { className: "link", dir: "ltr" }, now.link),
       !now.fields.length && muted("تفتح فارغة، ومعها زر لنسخ تفاصيل العملية."),
-      button("احذف الرابط", () => confirm("يُحذف رابط الاستمارة من التطبيق؟") && set(null), "plain")),
+      button("احذف الرابط", async () => (await sure("حذف الرابط؟", "يُحذف رابط الاستمارة من التطبيق.", "احذفه")) && set(null), "plain")),
     now?.fields.length > 0 && card(h("strong", {}, "ما يُكتب في كل سؤال"),
       muted("خمّنته من إجاباتك التجريبية. راجعه."),
       now.fields.map((f) => h("div", { className: "map" },
@@ -828,10 +1047,11 @@ function telegramScreen() {
   const top = title("تليجرام", "#/settings");
   if (t.user) {
     return [top,
-      card(h("p", {}, "✓ داخل بحساب: " + t.user), muted("تُرسل العمليات باسمك، ولا يُرسل شيء إلا بضغطك «أرسل»."),
+      card(h("p", {}, "✓ داخل بحساب: " + t.user), muted("تُرسل العمليات باسمك، ولا يُرسل شيء إلا بضغطك «أنفِذ»."),
         button("سجّل الخروج", async (ev) => {
-          if (!confirm("يُحذف الدخول من هذا الجوال. متأكد؟")) return;
-          await busy(ev.currentTarget, "جارٍ الخروج…", async () => {
+          const btn = ev.currentTarget;
+          if (!(await sure("تسجيل الخروج؟", "يُحذف الدخول من هذا الجوال.", "سجّل الخروج"))) return;
+          await busy(btn, "جارٍ الخروج…", async () => {
             let failed;
             try { await tg("logOut"); } catch { failed = true; }
             S.telegram = { ...S.telegram, user: null, pending: null };
@@ -904,7 +1124,7 @@ function links(id) {
   if (!c) return custody(id);
   c.fields ??= [];
   const editor = fieldsEditor(c.fields, async (added, removing) => {
-    if (removing) return confirm(`لن تظهر «${removing.name}» في العمليات الجديدة. وما كُتب فيها من قبل يبقى. متأكد؟`) && (c.dropped = [...(c.dropped ?? []), removing.name], true);
+    if (removing) return (await sure("إزالة الخانة؟", `لن تظهر «${removing.name}» في العمليات الجديدة. وما كُتب فيها من قبل يبقى.`, "أزلها")) && (c.dropped = [...(c.dropped ?? []), removing.name], true);
     if (added) c.dropped = (c.dropped ?? []).filter((n) => n !== added.name);
     await save();
     return true;
@@ -939,19 +1159,19 @@ function deleteCard(c) {
   const what = mine.length ? `«${c.name}» وعملياتها (${mine.length}) وصورها` : `«${c.name}»`;
   if (!linked || !mine.length) {
     return card(h("strong", {}, "حذف العهدة"),
-      button("احذف العهدة", () => confirm(`تُحذف ${what} نهائيًّا من التطبيق. متأكد؟`) && drop(linked ? "sheet" : "app"), "danger"));
+      button("احذف العهدة", async () => (await sure("حذف العهدة؟", `تُحذف ${what} نهائيًّا من التطبيق.`, "احذفها")) && drop(linked ? "sheet" : "app"), "danger"));
   }
   return card(h("strong", {}, "حذف العهدة"),
     muted("من التطبيق فقط: تبقى ورقتها في جدولك، وتستطيع إعادتها من الإعدادات. وصور الفواتير لا تعود."),
-    button("احذفها من التطبيق فقط", () => confirm(`تُحذف ${what} من التطبيق، وتبقى ورقتها في جدولك.` + (waiting ? ` ومنها ${waiting} لم تصل إلى الجدول، فستضيع.` : "") + " متأكد؟") && drop("app"), "second"),
-    button("احذفها من التطبيق والجدول", () => confirm(`تُحذف ${what} من التطبيق، وتُحذف ورقتها كلها من جدولك. ولا يمكن التراجع من التطبيق. وما أُرسل إلى تليجرام أو الاستمارة يبقى. متأكد؟`) && drop("sheet"), "danger"));
+    button("احذفها من التطبيق فقط", async () => (await sure("حذف العهدة؟", `تُحذف ${what} من التطبيق، وتبقى ورقتها في جدولك.` + (waiting ? ` ومنها ${waiting} لم تصل إلى الجدول، فستضيع.` : ""), "احذفها")) && drop("app"), "second"),
+    button("احذفها من التطبيق والجدول", async () => (await sure("حذف العهدة وورقتها؟", `تُحذف ${what} من التطبيق، وتُحذف ورقتها كلها من جدولك. ولا يمكن التراجع من التطبيق. وما أُرسل إلى تليجرام أو الاستمارة يبقى.`, "احذفها")) && drop("sheet"), "danger"));
 }
 
 // --- التنقل ---
 
 const ROUTES = { theme: themeScreen, share: shareScreen, receive: receiveScreen, got: gotScreen,
-  "": home, custody: newCustody, c: custody, new: (id) => entryForm(id), e: entry, settings, sheet: sheetScreen, form: formScreen, telegram: telegramScreen, links,
-  edit: (id) => { const e = S.entries.find((x) => x.id === id); return e ? entryForm(e.custody, e) : entry(id); },
+  "": home, custody: newCustody, c: custody, new: (id) => entryForm(id), invoice: (id) => entryForm(id, { invoice: true }), all: allEntries, posts: postsScreen, post: postScreen, fill: fillScreen, done: doneScreen, settings, sheet: sheetScreen, form: formScreen, telegram: telegramScreen, links,
+  edit: (id) => { const e = entryById(id); return e ? entryForm(e.custody, { old: e }) : goneEntry(); },
 };
 let shown;
 function render() {
@@ -962,7 +1182,11 @@ function render() {
   scrollTo(0, y);
 }
 
-addEventListener("hashchange", render);
+addEventListener("hashchange", () => { document.querySelectorAll("dialog").forEach((d) => d.close()); render(); });
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest?.("a,button,label.btn");
+  if (el && !el.closest("dialog")) sound.play(el.classList.contains("back") ? "close" : "tap");
+}, true);
 addEventListener("online", sync);
 document.addEventListener("visibilitychange", async () => {
   if (document.hidden || !S) return;
@@ -973,6 +1197,7 @@ document.addEventListener("visibilitychange", async () => {
 
 try {
   S = await store.load();
+  loadFont().catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
   render();
   if (sessionStorage.getItem("reloaded")) {

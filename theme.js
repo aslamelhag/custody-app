@@ -10,6 +10,8 @@ export const PALETTES = [
 ];
 export const DEFAULT = { mode: "system", palette: "emerald", scale: 1 };
 export const MIN = 0.85, MAX = 1.4;
+// لون الدولار في الأصل، ليتميز عن الليرة.
+const USD = { light: "#8a5a12", dark: "#e3b568" };
 const BAD = { light: "#a5322b", dark: "#f0948c" };
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
@@ -19,7 +21,7 @@ export function read() {
 
 export const tones = (t) => {
   const mode = t.mode === "system" ? (dark.matches ? "dark" : "light") : t.mode;
-  return { mode, bad: BAD[mode], ...(PALETTES.find((p) => p.id === t.palette) ?? PALETTES[0])[mode] };
+  return { mode, bad: BAD[mode], usd: USD[mode], ...(PALETTES.find((p) => p.id === t.palette) ?? PALETTES[0])[mode] };
 };
 
 export function apply(t = read()) {

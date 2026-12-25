@@ -31,6 +31,10 @@ export function money(cents) {
   return (cents < 0 ? "-" : "") + whole + (part ? "." + String(part).padStart(2, "0") : "");
 }
 
+/** بخانتين دائمًا وبعلامة ناقص واضحة، كما تُعرض المبالغ في الأصل. */
+export const shown = (cents) => (cents < 0 ? "−" : "") + money(Math.abs(cents)).split(".")[0] + "." + String(Math.abs(cents) % 100).padStart(2, "0");
+export const signed = (cents) => (cents > 0 ? "+" : "") + shown(cents);
+
 export function localDate(now = new Date()) {
   const two = (n) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
@@ -139,15 +143,16 @@ export function statementOf(e) {
 
 /** الرصيد والوارد والمصروف لكل عملة. والتحويل الداخلي يغيّر الرصيد وحده. */
 export function summary(entries, currencies) {
-  const all = new Map(currencies.map((c) => [c, { currency: c, balance: 0, income: 0, spent: 0 }]));
+  const all = new Map(currencies.map((c) => [c, { currency: c, balance: 0, income: 0, spent: 0, transfers: 0 }]));
   for (const e of entries) {
     for (const r of rowsOf(e)) {
-      if (!all.has(r.currency)) all.set(r.currency, { currency: r.currency, balance: 0, income: 0, spent: 0 });
+      if (!all.has(r.currency)) all.set(r.currency, { currency: r.currency, balance: 0, income: 0, spent: 0, transfers: 0 });
       const s = all.get(r.currency);
       const got = Math.round((r.receive || 0) * 100);
       const paid = Math.round((r.pay || 0) * 100);
       s.balance += got - paid;
-      if (e.kind !== "transfer") { s.income += got; s.spent += paid; }
+      if (e.kind === "transfer") s.transfers += got - paid;
+      else { s.income += got; s.spent += paid; }
     }
   }
   return [...all.values()];
@@ -270,21 +275,37 @@ export function kindWord(e) {
   return e.kind === "exchange" ? "تصريف" : e.direction === "receive" ? "قبض" : "دفع";
 }
 
-export function formUrl(form, e, custodyName, answers = {}) {
-  if (!form.fields.length) return form.link;
+/** جواب كل سؤال في الاستمارة لهذه العملية. */
+function formValue(form, f, e, custodyName, answers) {
   const exchange = e.kind === "exchange";
   const word = (w) => form.words?.[w]?.trim() || w;
-  const values = {
-    date: e.date,
-    amount: String((exchange ? e.toCents : e.cents) / 100),
-    currency: word(exchange ? e.toCurrency : e.currency),
-    kind: word(kindWord(e)),
-    statement: statementOf(e),
-    custody: custodyName,
-  };
+  if (f.role === "fixed") return f.sample;
+  if (f.role === "ask") return answers[f.key] ?? "";
+  if (f.role === "skip") return "";
+  if (f.role.startsWith("x:")) return e.extra?.[f.role.slice(2)] ?? "";
+  return {
+    date: e.date, amount: String((exchange ? e.toCents : e.cents) / 100), currency: word(exchange ? e.toCurrency : e.currency),
+    kind: word(kindWord(e)), statement: statementOf(e), custody: custodyName,
+  }[f.role];
+}
+
+/** ما سيُكتب في الاستمارة، ليراه قبل فتحها. */
+export const formRows = (form, e, custodyName) => form.fields.filter((f) => f.role !== "ask" && f.role !== "skip")
+  .map((f) => [f.role === "fixed" ? "ثابت" : f.role.startsWith("x:") ? f.role.slice(2) : FORM_ROLES[f.role].replace(/ \(.*/, ""), formValue(form, f, e, custodyName, {})])
+  .filter(([, v]) => v);
+
+/** الخيار الذي وردت كلمة منه في البيان، اقتراحًا فقط. */
+export function suggest(options, statement) {
+  const words = (x) => x.split(/[^\p{L}\p{N}]+/u).map((w) => w.replace(/^ال/, "")).filter((w) => w.length > 2);
+  const said = new Set(words(statement));
+  return options.find((o) => words(o).some((w) => said.has(w))) ?? null;
+}
+
+export function formUrl(form, e, custodyName, answers = {}) {
+  if (!form.fields.length) return form.link;
   const out = [["usp", "pp_url"]];
   for (const f of form.fields) {
-    const v = f.role === "fixed" ? f.sample : f.role === "ask" ? answers[f.key] ?? "" : f.role === "skip" ? "" : f.role.startsWith("x:") ? e.extra?.[f.role.slice(2)] ?? "" : values[f.role];
+    const v = formValue(form, f, e, custodyName, answers);
     if (!v) continue;
     if (f.split && f.role === "date") {
       const [y, m, d] = v.split("-").map(Number);
