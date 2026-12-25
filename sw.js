@@ -1,5 +1,5 @@
 // ملفات التطبيق فقط، ليفتح بلا إنترنت. ولا يُحفظ هنا شيء من بيانات المستخدم.
-const CACHE = "custody-4";
+const CACHE = "custody-5";
 const FILES = ["./", "index.html", "style.css", "app.js", "core.js", "store.js", "remote.js", "sheet-script.js", "telegram.js", "qr.js", "theme.js", "mtcute.wasm", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

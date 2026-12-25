@@ -5,12 +5,25 @@ function open() {
   return (db ??= new Promise((done, fail) => {
     const r = indexedDB.open("custody", 1);
     r.onupgradeneeded = () => { r.result.createObjectStore("kv"); r.result.createObjectStore("photos"); };
-    r.onsuccess = () => done(r.result);
+    r.onsuccess = () => {
+      // الآيفون يقطع الاتصال بالتخزين أحيانًا وهو في الخلفية. فيُفتح من جديد عند الحاجة.
+      r.result.onclose = () => { db = null; };
+      r.result.onversionchange = () => { r.result.close(); db = null; };
+      done(r.result);
+    };
     r.onerror = () => { db = null; fail(r.error); };
   }));
 }
 
-async function run(store, mode, work) {
+async function run(...args) {
+  try { return await attempt(...args); } catch (e) {
+    if (e?.name === "Stale" || e?.name === "QuotaExceededError") throw e;
+    db = null;
+    return attempt(...args);
+  }
+}
+
+async function attempt(store, mode, work) {
   const tx = (await open()).transaction(store, mode);
   const req = work(tx.objectStore(store));
   return new Promise((done, fail) => {
@@ -22,7 +35,20 @@ async function run(store, mode, work) {
 const EMPTY = { custodies: [], entries: [], removed: [], left: [], drops: [], sheet: null, form: null, telegram: null };
 
 export const load = async () => ({ ...structuredClone(EMPTY), ...(await run("kv", "readonly", (s) => s.get("state"))) });
-export const save = (state) => run("kv", "readwrite", (s) => s.put(structuredClone(state), "state"));
+/** نسخة مفتوحة قديمة من التطبيق لا تكتب فوق ما حفظته نسخة أحدث، وإلا ضاع الربط والعمليات. */
+export async function save(state) {
+  const seen = state.rev ?? 0;
+  const next = { ...structuredClone(state), rev: seen + 1 };
+  let stale = false;
+  await run("kv", "readwrite", (s) => {
+    const now = s.get("state");
+    now.onsuccess = () => { if ((now.result?.rev ?? 0) === seen) s.put(next, "state"); else stale = true; };
+    return now;
+  });
+  if (stale) throw Object.assign(new Error("حُدّث التطبيق في صفحة أخرى."), { name: "Stale" });
+  state.rev = seen + 1;
+}
+export const isStale = async (state) => ((await run("kv", "readonly", (s) => s.get("state")))?.rev ?? 0) !== (state.rev ?? 0);
 // البايتات لا الـBlob: سفاري يفقد الـBlob المحفوظ أحيانًا.
 export const putPhoto = async (id, blob) => { const b = await blob.arrayBuffer(); return run("photos", "readwrite", (s) => s.put(b, id)); };
 export const getPhoto = async (id) => { const b = await run("photos", "readonly", (s) => s.get(id)); return b ? new Blob([b], { type: "image/jpeg" }) : null; };

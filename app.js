@@ -58,7 +58,16 @@ async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast("نُسخ"); } catch { toast("لم يُنسخ. حدّد النص وانسخه بيدك."); }
 }
 
-const save = () => store.save(S);
+// الحفظ واحدًا بعد واحد، فلا يظن الحفظ الثاني أن الأول من صفحة أخرى.
+let saving = Promise.resolve();
+const save = () => (saving = saving.catch(() => {}).then(async () => {
+  try { await store.save(S); } catch (e) {
+    if (e.name !== "Stale") throw e;
+    sessionStorage.setItem("reloaded", "1");
+    location.reload();
+    await new Promise(() => {}); // تُعاد الصفحة بالبيانات الأحدث، فلا يُكمل ما بُني على القديم.
+  }
+}));
 const go = (hash) => { location.hash = hash; };
 const back = (hash) => { history.replaceState(null, "", hash); render(); };
 const custodyOf = (id) => S.custodies.find((c) => c.id === id);
@@ -910,11 +919,21 @@ function render() {
 
 addEventListener("hashchange", render);
 addEventListener("online", sync);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && S) sync(); });
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !S) return;
+  await saving.catch(() => {});
+  if (await store.isStale(S).catch(() => false)) return location.reload();
+  sync();
+});
 
 try {
   S = await store.load();
+  navigator.storage?.persist?.().catch(() => {});
   render();
+  if (sessionStorage.getItem("reloaded")) {
+    sessionStorage.removeItem("reloaded");
+    toast("كان التطبيق مفتوحًا في صفحة أخرى، فحُدّثت هذه. أعد آخر خطوة.");
+  }
   sync();
 } catch {
   root.replaceChildren(card(h("strong", {}, "تعذّر فتح التخزين في هذا المتصفح"), muted("افتحه في سفاري خارج وضع التصفح الخاص.")));
