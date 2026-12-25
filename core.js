@@ -45,6 +45,50 @@ export function custodyNameError(name, others) {
   return null;
 }
 
+// --- خانات يضيفها صاحب العهدة فوق الأساسية ---
+
+export const FIELD_TYPES = { text: "كتابة", number: "رقم", list: "اختيار من قائمة" };
+export const MAX_FIELDS = 12;
+const BASE_FIELDS = ["التاريخ", "البيان", "قبض", "دفع", "المبلغ", "العملة", "النوع", "الرصيد", "المعرّف"];
+
+/** خانة جاهزة للحفظ، أو سبب رفضها. */
+export function makeField({ name, type = "text", options = "" }, others) {
+  const n = name.trim().replace(/\s+/g, " ");
+  if (!n) return { error: "اكتب اسم الخانة." };
+  if (n.length > 30) return { error: "اسم الخانة أطول من 30 حرفًا." };
+  if (BASE_FIELDS.includes(n)) return { error: `«${n}» موجودة في كل عهدة أصلًا.` };
+  if (others.some((f) => f.name === n)) return { error: "توجد خانة بهذا الاسم." };
+  if (others.length >= MAX_FIELDS) return { error: `أقصى عدد للخانات ${MAX_FIELDS}.` };
+  const list = [...new Set(options.split("\n").map((x) => x.trim()).filter(Boolean))];
+  if (type === "list" && list.length < 2) return { error: "اكتب خيارين على الأقل، كل خيار في سطر." };
+  return { field: { name: n, type, ...(type === "list" ? { options: list } : {}) } };
+}
+
+/** ما كُتب في الخانات، بلا الفارغ منها. */
+export function cleanExtra(extra, fields) {
+  const out = {};
+  for (const [name, value] of Object.entries(extra ?? {})) {
+    let v = String(value ?? "").trim();
+    if (!v) continue;
+    if (fields.find((f) => f.name === name)?.type === "number") {
+      v = latinDigits(v);
+      if (!/^-?\d{1,12}(\.\d{1,4})?$/.test(v)) return { error: `اكتب في «${name}» رقمًا.` };
+      v = String(Number(v));
+    }
+    if (v.length > 200) return { error: `ما في «${name}» أطول من 200 حرف.` };
+    out[name] = v;
+  }
+  return { extra: out };
+}
+
+const extraOf = (e) => Object.entries(e.extra ?? {}).filter(([, v]) => v !== "").sort(([a], [b]) => (a < b ? -1 : 1));
+
+/** أعمدة الجدول الزائدة لهذه العملية: خانات العهدة، وما بقي فيها من خانة أُزيلت. */
+export const sheetFields = (e, fields = []) => [
+  ...fields.map((f) => ({ name: f.name, number: f.type === "number" })),
+  ...extraOf(e).filter(([n]) => !fields.some((f) => f.name === n)).map(([name]) => ({ name })),
+];
+
 export function entryError(e) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return "اختر التاريخ.";
   if (!e.cents) return "اكتب المبلغ رقمًا صحيحًا.";
@@ -64,10 +108,11 @@ export function rowsOf(e) {
     pay: direction === "pay" ? cents / 100 : "",
     currency, kind: KINDS[e.kind],
   });
+  const extra = extraOf(e).length ? { extra: Object.fromEntries(extraOf(e)) } : {};
   if (e.kind === "exchange") {
-    return [row(e.id + "#1", "pay", e.cents, e.currency), row(e.id + "#2", "receive", e.toCents, e.toCurrency)];
+    return [{ ...row(e.id + "#1", "pay", e.cents, e.currency), ...extra }, row(e.id + "#2", "receive", e.toCents, e.toCurrency)];
   }
-  return [row(e.id, e.direction, e.cents, e.currency)];
+  return [{ ...row(e.id, e.direction, e.cents, e.currency), ...extra }];
 }
 
 export function statementOf(e) {
@@ -98,7 +143,7 @@ export function amountText(e) {
 }
 
 export function telegramText(e) {
-  return [`التاريخ: ${e.date}`, `المبلغ: ${amountText(e)}`, statementOf(e)].join("\n");
+  return [`التاريخ: ${e.date}`, `المبلغ: ${amountText(e)}`, statementOf(e), ...extraOf(e).map(([n, v]) => `${n}: ${v}`)].join("\n");
 }
 
 /** ما قُرئ من الجدول يعود عمليات. وما لم يُفهم يُعدّ ولا يُخمَّن. */
@@ -114,7 +159,7 @@ export function entriesFromRows(tabs) {
     for (const [id, rows] of groups) {
       const cents = (v) => Math.round(Number(v || 0) * 100);
       const kind = Object.keys(KINDS).find((k) => KINDS[k] === rows[0].kind) ?? "normal";
-      const base = { id, tab: tab.name, date: String(rows[0].date), statement: String(rows[0].statement), kind };
+      const base = { id, tab: tab.name, date: String(rows[0].date), statement: String(rows[0].statement), kind, extra: Object.assign({}, ...rows.map((r) => r.extra)) };
       let e;
       if (kind === "exchange") {
         const out = rows.find((r) => cents(r.pay) > 0);
@@ -170,7 +215,7 @@ export const FORM_ROLES = {
 };
 
 /** رابط الاستمارة. وإن كان «معبّأً مسبقًا» عُرفت أسئلته من الأجوبة التجريبية التي فيه. */
-export function parseForm(text, currencies = []) {
+export function parseForm(text, currencies = [], names = []) {
   const u = url(text);
   if (!u) return { error: "ألصق رابطًا كاملًا يبدأ بـ https." };
   const google = u.hostname === "docs.google.com" && u.pathname.startsWith("/forms/");
@@ -186,12 +231,13 @@ export function parseForm(text, currencies = []) {
       else fields.push({ key: part[1], split: true, sample, role: "date" });
       continue;
     }
-    fields.push({ key, sample, role: guessRole(sample, currencies) });
+    fields.push({ key, sample, role: guessRole(sample, currencies, names) });
   }
   return { form: { link: u.origin + u.pathname, fields, words: {} } };
 }
 
-function guessRole(sample, currencies) {
+function guessRole(sample, currencies, names) {
+  if (names.includes(sample.trim())) return "x:" + sample.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(sample)) return "date";
   if (toCents(sample)) return "amount";
   if (/^(قبض|دفع|صرف|وارد|مصروف)$/.test(sample)) return "kind";
@@ -221,7 +267,7 @@ export function formUrl(form, e, custodyName, answers = {}) {
   };
   const out = [["usp", "pp_url"]];
   for (const f of form.fields) {
-    const v = f.role === "fixed" ? f.sample : f.role === "ask" ? answers[f.key] ?? "" : f.role === "skip" ? "" : values[f.role];
+    const v = f.role === "fixed" ? f.sample : f.role === "ask" ? answers[f.key] ?? "" : f.role === "skip" ? "" : f.role.startsWith("x:") ? e.extra?.[f.role.slice(2)] ?? "" : values[f.role];
     if (!v) continue;
     if (f.split && f.role === "date") {
       const [y, m, d] = v.split("-").map(Number);
@@ -262,6 +308,7 @@ const TG_ERRORS = [
   [/^(AUTH_KEY|SESSION_(REVOKED|EXPIRED)|USER_DEACTIVATED)/, "انتهى الدخول إلى تليجرام. سجّل الدخول من جديد من الإعدادات."],
   [/^(CHAT_WRITE_FORBIDDEN|CHAT_SEND|USER_BANNED|CHAT_ADMIN_REQUIRED|CHAT_RESTRICTED)/, "لا تملك إذن الكتابة في هذه المجموعة."],
   [/^(CHANNEL_|CHAT_ID|PEER_ID)/, "لم تعد المجموعة متاحة لحسابك. اخترها من جديد في الإعدادات."],
+  [/^MEDIA_CAPTION_TOO_LONG/, "النص أطول مما يقبله تليجرام مع الصورة. اختصر البيان أو الخانات."],
   [/^TOPIC_/, "الموضوع مغلق أو محذوف."],
 ];
 

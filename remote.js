@@ -2,6 +2,7 @@
 
 const SHEET_ERRORS = {
   bad_key: "المفتاح لا يطابق. انسخ السكربت من التطبيق مرة أخرى وانشره من جديد.",
+  bad_action: "السكربت في جوجل نسخة قديمة. حدّثه من: الإعدادات ← جدول الإكسيل.",
   tab_taken: "في الجدول ورقة بهذا الاسم فيها شيء آخر. غيّر اسمها في الجدول.",
 };
 
@@ -19,6 +20,6 @@ export async function sheetCall(sheet, query) {
   }
   let data;
   try { data = JSON.parse(answer); } catch { throw new Error("رد جوجل بصفحة لا بنتيجة. راجع نشر السكربت: «التنفيذ باسمي» و«الوصول: أي شخص»."); }
-  if (!data.ok) throw new Error(SHEET_ERRORS[data.error] ?? "رفض الجدول: " + data.error);
+  if (!data.ok) throw Object.assign(new Error(SHEET_ERRORS[data.error] ?? "رفض الجدول: " + data.error), { refused: true });
   return data;
 }

@@ -19,7 +19,7 @@ async function run(store, mode, work) {
   });
 }
 
-const EMPTY = { custodies: [], entries: [], removed: [], sheet: null, form: null, telegram: null };
+const EMPTY = { custodies: [], entries: [], removed: [], left: [], drops: [], sheet: null, form: null, telegram: null };
 
 export const load = async () => ({ ...structuredClone(EMPTY), ...(await run("kv", "readonly", (s) => s.get("state"))) });
 export const save = (state) => run("kv", "readwrite", (s) => s.put(structuredClone(state), "state"));

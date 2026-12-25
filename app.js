@@ -2,6 +2,9 @@ import * as core from "./core.js";
 import * as store from "./store.js";
 import { scriptText } from "./sheet-script.js";
 import { sheetCall } from "./remote.js";
+import * as theme from "./theme.js";
+
+theme.apply();
 
 const root = document.getElementById("app");
 let S;
@@ -71,28 +74,46 @@ function title(text, up) {
 
 // --- الجدول: ما لم يصل يُعاد، والسكربت لا يكتب العملية مرتين ---
 
-let syncing = false;
+async function sheet(query) {
+  const r = await sheetCall(S.sheet, query);
+  S.sheet.v = r.v ?? 1;
+  return r;
+}
+const OLD_SCRIPT = "السكربت في جوجل نسخة قديمة، فلا يكتب خاناتك. حدّثه من: الإعدادات ← جدول الإكسيل.";
+
+let syncing = false, again = false;
 async function sync() {
-  if (syncing || !S.sheet?.script || !S.sheet.ready) return;
+  if (syncing) { again = true; return; }
+  if (!S.sheet?.script || !S.sheet.ready) return;
   syncing = true;
   let changed = false;
   try {
+    for (const d of [...S.drops]) {
+      // السكربت القديم لا يعرف حذف الورقة. تنتظر تحديثه، ولا توقف ما بعدها.
+      try { await sheet({ action: "drop_tab", tab: d.name, empty: d.empty }); } catch (e) { if (!e.refused) throw e; continue; }
+      S.drops = S.drops.filter((x) => x !== d);
+      await save();
+    }
     for (const id of [...S.removed]) {
-      await sheetCall(S.sheet, { action: "remove", id });
+      await sheet({ action: "remove", id });
       S.removed = S.removed.filter((x) => x !== id);
       await save();
     }
     for (const e of [...S.entries].reverse().filter((x) => x.sheet === "pending")) {
+      const c = custodyOf(e.custody);
+      if (!c || !S.entries.includes(e)) continue; // حُذفت أثناء الإرسال.
       const rev = e.rev;
       try {
-        await sheetCall(S.sheet, { action: "put", tab: custodyOf(e.custody).name, id: e.id, rows: core.rowsOf(e) });
+        const fields = core.sheetFields(e, c.fields);
+        const { v } = await sheet({ action: "put", tab: c.name, id: e.id, rows: core.rowsOf(e), fields });
+        if (fields.length && !(v >= 2)) throw Object.assign(new Error(OLD_SCRIPT), { refused: true });
         // عُدّلت أو أُلغيت أثناء الإرسال: تُرسل من جديد في الدورة التالية.
         if (e.rev === rev) { e.sheet = "done"; e.sheetError = null; }
         changed = true;
       } catch (err) {
         changed ||= e.sheetError !== err.message;
         e.sheetError = err.message;
-        break;
+        if (err.message !== OLD_SCRIPT) break;
       } finally { await save(); }
     }
   } catch { /* يُعاد عند عودة الإنترنت أو فتح التطبيق. */ } finally {
@@ -100,6 +121,7 @@ async function sync() {
   }
   // شاشات العرض فقط، فلا يُمسح ما يكتبه في غيرها.
   if (changed && /^(#\/?)?$|^#\/[ce]\//.test(location.hash)) render();
+  if (again) { again = false; sync(); }
 }
 
 // --- الصور ---
@@ -150,29 +172,84 @@ function home() {
   ];
 }
 
+// خانات مقترحة، وأولها من أعمدة العهدة الأصلية واستمارتها.
+const SUGGESTED = ["ملاحظة", "التصنيف", "رقم الفاتورة", "المستلم"];
+
+/** محرّر الخانات. list تتغير في مكانها، وonchange بعد كل تغيير. */
+function fieldsEditor(list, onchange = () => {}) {
+  const box = h("div", { className: "stack" });
+  let type = "text";
+  const name = h("input", { maxlength: 30, autocomplete: "off", placeholder: "مثل: رقم السيارة" });
+  const options = h("textarea", { rows: 3 });
+  const more = h("div");
+  const add = async (raw) => {
+    const { field: f, error } = core.makeField(raw, list);
+    if (error) { toast(error); return false; }
+    list.push(f);
+    await onchange(f);
+    draw();
+    return true;
+  };
+  const addTyped = async () => {
+    if (!(await add({ name: name.value, type, options: options.value }))) return false;
+    name.value = options.value = "";
+    return true;
+  };
+  const types = choice(Object.entries(core.FIELD_TYPES), type, (v) => {
+    type = v;
+    more.replaceChildren(...(v === "list" ? [field("الخيارات، كل خيار في سطر", options)] : []));
+  });
+  const draw = () => {
+    const rest = SUGGESTED.filter((n) => !list.some((f) => f.name === n));
+    box.replaceChildren(...[
+      list.map((f, i) => h("div", { className: "item" },
+        h("div", {}, h("strong", {}, f.name), muted(core.FIELD_TYPES[f.type] + (f.options ? ": " + f.options.join("، ") : ""))),
+        button("أزلها", async () => {
+          if (!(await onchange(null, f))) return;
+          list.splice(i, 1);
+          await onchange();
+          draw();
+        }, "second", { "aria-label": "أزل خانة " + f.name }))),
+      rest.length > 0 && h("div", { className: "chips" }, rest.map((n) => button("+ " + n, () => add({ name: n }), "second"))),
+      field("خانة باسم تكتبه", name), types, more, button("أضف الخانة", addTyped, "second"),
+    ].flat(9).filter(Boolean));
+  };
+  draw();
+  // ما كُتب ولم يُضغط زره يُضاف مع الحفظ.
+  return { box, flush: async () => !name.value.trim() || addTyped() };
+}
+
 function newCustody() {
   const name = h("input", { maxlength: 31, autocomplete: "off" });
   const cur = h("input", { value: "ليرة، دولار", autocomplete: "off" });
   const opening = h("input", { inputmode: "decimal", autocomplete: "off" });
+  const fields = [];
+  const editor = fieldsEditor(fields, () => true);
   return [title("عهدة جديدة", "#/"), card(
-    field("الاسم", name),
+    field("اسم العهدة", name, "حتى 31 حرفًا، وبلا الرموز / \\ : * ? [ ]"),
     field("العملات", cur, "افصل بينها بفاصلة. الأولى هي الأساس."),
-    field("الرصيد الافتتاحي (اختياري)", opening, "بالعملة الأولى"),
-    button("أضف", async () => {
+    field("الرصيد الافتتاحي (اختياري)", opening, "بالعملة الأولى")),
+    card(h("strong", {}, "خانات العهدة"),
+      muted("في كل عهدة: التاريخ والمبلغ والعملة والبيان وصورة الفاتورة. أضف ما تحتاجه فوقها، فتظهر عند كل عملية وفي جدولك."),
+      editor.box),
+    button("أنشئ العهدة", async () => {
+      const kept = [...S.left, ...S.drops.map((d) => d.name)];
+      if (kept.includes(name.value.trim())) return toast("في جدولك ورقة لعهدة محذوفة بهذا الاسم. اختر اسمًا آخر، أو أعدها من الإعدادات.");
       const bad = core.custodyNameError(name.value, S.custodies.map((c) => c.name));
       if (bad) return toast(bad);
       const currencies = [...new Set(cur.value.split(/[،,]/).map((x) => x.trim()).filter(Boolean))];
       if (!currencies.length || currencies.length > 8 || currencies.some((c) => c.length > 20)) return toast("اكتب عملة واحدة على الأقل.");
       const cents = opening.value.trim() ? core.toCents(opening.value) : 0;
       if (cents === null) return toast("الرصيد الافتتاحي ليس رقمًا صحيحًا.");
-      const c = { id: core.newId(), name: name.value.trim(), currencies };
+      if (!(await editor.flush())) return;
+      const c = { id: core.newId(), name: name.value.trim(), currencies, fields };
       S.custodies.push(c);
       if (cents) S.entries.push(fresh({ custody: c.id, kind: "normal", direction: "receive", cents, currency: currencies[0], date: core.localDate(), statement: "رصيد افتتاحي", opening: true }));
       await save();
       sync();
       back("#/c/" + c.id);
     }),
-  )];
+  ];
 }
 
 const fresh = (e) => ({ id: core.newId(), rev: 1, created: Date.now(), photo: false, sheet: "pending", tg: null, formOpened: false, ...e });
@@ -183,9 +260,9 @@ function custody(id) {
   const all = entriesOf(id);
   const list = h("div", { className: "list" });
   let limit = 40;
-  const search = h("input", { type: "search", placeholder: "ابحث في البيان", oninput: () => { limit = 40; draw(); } });
+  const search = h("input", { type: "search", placeholder: "ابحث في البيان والخانات", oninput: () => { limit = 40; draw(); } });
   const draw = () => {
-    const found = all.filter((e) => core.statementOf(e).includes(search.value.trim()));
+    const found = all.filter((e) => [core.statementOf(e), ...Object.values(e.extra ?? {})].some((t) => t.includes(search.value.trim())));
     list.replaceChildren(...found.slice(0, limit).map(entryRow),
       ...(found.length > limit ? [button("المزيد", () => { limit += 40; draw(); }, "second")] : []),
       ...(!found.length ? [muted(all.length ? "لا نتائج." : "لا عمليات بعد.")] : []));
@@ -199,13 +276,7 @@ function custody(id) {
     h("a", { className: "btn main", href: "#/new/" + id }, "عملية جديدة"),
     all.length > 5 && search,
     list,
-    h("a", { className: "line", href: "#/links/" + id }, "استمارة ومجموعة خاصتان بهذه العهدة", h("span", { className: "arrow" }, "‹")),
-    !all.length && button("احذف هذه العهدة", async () => {
-      if (!confirm("تُحذف العهدة الفارغة من التطبيق. متأكد؟")) return;
-      S.custodies = S.custodies.filter((x) => x.id !== id);
-      await save();
-      back("#/");
-    }, "plain"),
+    h("a", { className: "line", href: "#/links/" + id }, "إعدادات العهدة: الخانات والاستمارة والحذف", h("span", { className: "arrow" }, "‹")),
   ];
 }
 
@@ -228,6 +299,16 @@ function entryForm(custodyId, old) {
   const d = old
     ? { ...old, amount: String(old.cents / 100), toAmount: old.toCents ? String(old.toCents / 100) : "" }
     : { kind: "normal", direction: "pay", currency: c.currencies[0], toCurrency: c.currencies[1], date: core.localDate(), statement: "", amount: "", toAmount: "", ...(saved?.custody === custodyId ? saved : {}) };
+  d.extra = { ...d.extra };
+  const fields = c.fields ?? [];
+  const extraInput = (f) => {
+    const on = (ev) => { d.extra[f.name] = ev.target.value; keep(); };
+    const now = d.extra[f.name] ?? "";
+    if (f.type !== "list") return h("input", { value: now, autocomplete: "off", maxlength: 200, ...(f.type === "number" ? { inputmode: "decimal" } : {}), oninput: on });
+    // خيار أُزيل من القائمة بعد أن سُجّل يبقى في عمليته.
+    const all = now && !f.options.includes(now) ? [now, ...f.options] : f.options;
+    return h("select", { onchange: on }, h("option", { value: "" }, "—"), all.map((o) => h("option", { value: o, ...(o === now ? { selected: true } : {}) }, o)));
+  };
   let photo = null;
   const keep = () => { if (!old) localStorage.setItem(draftKey, JSON.stringify({ ...d, custody: custodyId })); };
   const input = (key, props) => h("input", { value: d[key], autocomplete: "off", oninput: (ev) => { d[key] = ev.target.value; keep(); }, ...props });
@@ -254,6 +335,7 @@ function entryForm(custodyId, old) {
       ex && money("المبلغ الذي استلمته", "toAmount", "toCurrency"),
       field(ex ? "البيان (اختياري)" : "البيان", h("textarea", { rows: 2, maxlength: core.MAX_STATEMENT, value: d.statement, oninput: (ev) => { d.statement = ev.target.value; keep(); } })),
       field("التاريخ", input("date", { type: "date" })),
+      fields.map((f) => field(f.name, extraInput(f))),
     ].flat(9).filter(Boolean));
   };
   draw();
@@ -265,8 +347,10 @@ function entryForm(custodyId, old) {
         kind: d.kind, direction: d.kind === "exchange" ? "pay" : d.direction, currency: d.currency, date: d.date, statement: d.statement.trim(),
         cents: core.toCents(d.amount), toCents: d.kind === "exchange" ? core.toCents(d.toAmount) : null, toCurrency: d.kind === "exchange" ? d.toCurrency : null,
       };
-      const bad = core.entryError(next);
+      const { extra, error } = core.cleanExtra(d.extra, fields);
+      const bad = core.entryError(next) ?? error;
       if (bad) return toast(bad);
+      next.extra = extra;
       await busy(ev.currentTarget, "جارٍ الحفظ…", async () => {
         const e = old ? Object.assign(old, next, { rev: old.rev + 1, sheet: "pending" }) : fresh({ ...next, custody: custodyId });
         if (photo) { await store.putPhoto(e.id, photo); e.photo = true; }
@@ -297,6 +381,7 @@ function entry(id) {
     card(
       h("p", { className: "balance" }, core.amountText(e)),
       h("p", { className: "muted" }, [e.kind === "normal" ? core.kindWord(e) : core.KINDS[e.kind], " · ", ltr(e.date), " · ", c.name]),
+      Object.entries(e.extra ?? {}).map(([n, v]) => h("p", {}, h("span", { className: "muted" }, n + ": "), v)),
       photoBox,
     ),
     sheetCard(e), e.opening ? null : formCard(e, c), telegramCard(e),
@@ -395,6 +480,7 @@ function telegramCard(e) {
 function settings() {
   return [
     title("الإعدادات", "#/"),
+    linkRow("الثيم", "الوضع والألوان وحجم الخط", "#/theme"),
     linkRow("جدول الإكسيل", S.sheet?.ready ? "مربوط: " + S.sheet.name : "غير مربوط", "#/sheet"),
     linkRow("الاستمارة", S.form ? "مضافة" : "غير مضافة", "#/form"),
     linkRow("تليجرام", S.telegram?.user ? S.telegram.group?.title ?? "لم تُختر المجموعة" : "لم تسجّل الدخول", "#/telegram"),
@@ -402,6 +488,13 @@ function settings() {
       h("strong", {}, "الاسترجاع من الجدول"),
       muted("لجوال جديد، أو لإحضار ما كتبته في الجدول بيدك. ولا يحذف شيئًا من التطبيق."),
       button("استرجع", (ev) => busy(ev.currentTarget, "جارٍ القراءة…", pull), "second")),
+    S.left.length > 0 && card(h("strong", {}, "عهد حذفتها وبقيت في جدولك"),
+      S.left.map((n) => h("div", { className: "item" }, h("div", {}, n), button("أعدها", (ev) => busy(ev.currentTarget, "…", async () => {
+        const before = S.left;
+        S.left = S.left.filter((x) => x !== n);
+        try { await pull(); } catch (e) { S.left = before; throw e; }
+        render();
+      }), "second")))),
     S.sheet?.ready
       ? linkRow("انقل الربط إلى جوال", "رمز تصوّره بالجوال، فيرتبط بالجدول نفسه", "#/share")
       : linkRow("عندي ربط من جهاز آخر", "ألصقه هنا بدل خطوات السكربت", "#/receive"),
@@ -438,14 +531,39 @@ function shareScreen() {
     card(muted("تنتقل العهد والعمليات من الجدول. أما الاستمارة وتليجرام وصور الفواتير فلا تنتقل، وتُضاف في الجوال من جديد."))];
 }
 
+function themeScreen() {
+  const t = theme.read();
+  const set = (change) => { theme.set(change); render(); };
+  const size = h("p", { className: "muted" });
+  const range = h("input", { type: "range", min: theme.MIN, max: theme.MAX, step: 0.05, "aria-label": "حجم الخط" });
+  range.value = t.scale;
+  const show = () => { size.textContent = Math.round(range.value * 100) + "٪"; };
+  const resize = (v) => { range.value = v; theme.set({ scale: Number(range.value) }); show(); };
+  range.addEventListener("input", () => resize(range.value));
+  show();
+  return [title("الثيم", "#/settings"),
+    card(h("strong", {}, "الوضع"), choice([["light", "فاتح"], ["dark", "داكن"], ["system", "حسب الجوال"]], t.mode, (mode) => set({ mode }))),
+    card(h("strong", {}, "الألوان"), h("div", { className: "swatches" }, theme.PALETTES.map((p) => {
+      const c = theme.tones({ ...t, palette: p.id });
+      const dots = [c.p, c.warn].map((color) => { const i = h("i"); i.style.background = color; return i; });
+      return h("button", { type: "button", "aria-pressed": String(p.id === t.palette), onclick: () => set({ palette: p.id }) }, h("span", { className: "dots", "aria-hidden": "true" }, dots), p.name);
+    }))),
+    card(h("strong", {}, "حجم الخط"), size, h("div", { className: "size" },
+      button("أ-", () => resize(Number(range.value) - 0.05), "second", { "aria-label": "صغّر الخط" }), range,
+      button("أ+", () => resize(Number(range.value) + 0.05), "second", { "aria-label": "كبّر الخط" }))),
+    button("إعادة الثيم الافتراضي", () => set(theme.DEFAULT), "second")];
+}
+
 async function accept(got) {
   if (S.sheet?.id && S.sheet.id !== got.id && !confirm("هذا الجهاز مربوط بجدول آخر. ستُكتب عملياته كلها في الجدول الجديد. متأكد؟")) return;
-  const { name } = await sheetCall(got, { action: "ping" });
+  const { name, v = 1 } = await sheetCall(got, { action: "ping" });
   if (S.sheet?.id !== got.id) {
     S.removed = [];
+    S.left = [];
+    S.drops = [];
     S.entries.forEach((e) => { e.sheet = "pending"; });
   }
-  S.sheet = { ...got, name, ready: true };
+  S.sheet = { ...got, name, v, ready: true };
   incoming = null;
   await save();
   await pull();
@@ -487,20 +605,34 @@ function gotScreen(code) {
 }
 
 async function pull() {
-  const { entries, skipped } = core.entriesFromRows((await sheetCall(S.sheet, { action: "list" })).tabs);
+  const { tabs, v } = await sheet({ action: "list" });
+  const gone = [...S.left, ...S.drops.map((d) => d.name)];
+  const kept = tabs.filter((t) => !gone.includes(t.name));
+  const { entries, skipped } = core.entriesFromRows(kept);
   let added = 0, changed = 0;
   for (const { tab, ...e } of entries) {
     if (S.removed.includes(e.id)) continue;
     let c = S.custodies.find((x) => x.name === tab);
-    if (!c) { c = { id: core.newId(), name: tab, currencies: [] }; S.custodies.push(c); }
+    if (!c) { c = { id: core.newId(), name: tab, currencies: [], fields: [] }; S.custodies.push(c); }
     for (const x of [e.currency, e.toCurrency]) if (x && !c.currencies.includes(x)) c.currencies.push(x);
     const mine = S.entries.find((x) => x.id === e.id);
+    if (mine && !(v >= 2)) e.extra = mine.extra; // السكربت القديم لا يقرأ الخانات، فلا تُمسح.
     if (!mine) {
       S.entries.push(fresh({ ...e, custody: c.id, sheet: "done", created: Date.now() + added, opening: e.statement === "رصيد افتتاحي" }));
       added++;
     } else if (mine.sheet === "done" && JSON.stringify([core.rowsOf(mine), mine.custody]) !== JSON.stringify([core.rowsOf(e), c.id])) {
       Object.assign(mine, { toCents: null, toCurrency: null }, e, { custody: c.id });
       changed++;
+    }
+  }
+  for (const t of kept) {
+    const c = S.custodies.find((x) => x.name === t.name);
+    if (!c) continue;
+    c.fields ??= [];
+    for (const name of t.fields ?? []) {
+      if (c.dropped?.includes(name)) continue;
+      const { field: f } = core.makeField({ name }, c.fields);
+      if (f) c.fields.push(f);
     }
   }
   await save();
@@ -523,6 +655,8 @@ function sheetScreen() {
           if (S.sheet?.ready && !confirm("الجدول الجديد غير السابق. ستُكتب فيه كل العمليات بعد ربطه. متأكد؟")) return;
           S.sheet = { id: next, link: link.value.trim(), key: core.newId() + core.newId(), script: null, ready: false };
           S.removed = [];
+          S.left = [];
+          S.drops = [];
           S.entries.forEach((e) => { e.sheet = "pending"; });
           await save();
         }
@@ -541,13 +675,19 @@ function sheetScreen() {
       button("اربط وجرّب", (ev) => busy(ev.currentTarget, "جارٍ التجربة…", async () => {
         const u = core.scriptUrlOf(script.value);
         if (!u) throw new Error("الرابط الصحيح يبدأ بـ script.google.com وينتهي بـ exec.");
-        const { name } = await sheetCall({ ...S.sheet, script: u }, { action: "ping" });
-        Object.assign(S.sheet, { script: u, name, ready: true });
+        const { name, v = 1 } = await sheetCall({ ...S.sheet, script: u }, { action: "ping" });
+        Object.assign(S.sheet, { script: u, name, v, ready: true });
         await save();
         toast("رُبط: " + name);
         render();
         sync();
       }))),
+    S.sheet?.ready && !(S.sheet.v >= 2) && card(h("strong", {}, "حدّث السكربت"),
+      muted("خانات العهدة وحذفها من الجدول تحتاج نسخته الجديدة. ويبقى الرابط والمفتاح كما هما."),
+      h("ol", {},
+        h("li", {}, button("انسخ السكربت", () => copy(scriptText(id, S.sheet.key)), "second")),
+        h("li", {}, "في مشروعك في جوجل بدّل النص كله به، واحفظ."),
+        h("li", {}, "Deploy ← Manage deployments ← ✏️ ← New version ← Deploy. ثم اضغط «اربط وجرّب»."))),
     S.sheet?.ready && card(h("p", {}, "✓ مربوط: " + S.sheet.name), h("div", { className: "pair" },
       external("افتح الجدول", `https://docs.google.com/spreadsheets/d/${id}/edit`),
       external("نزّله إكسيل", `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`))),
@@ -557,17 +697,18 @@ function sheetScreen() {
 function formScreen(custodyId) {
   const c = custodyId && custodyOf(custodyId);
   const currencies = [...new Set((c ? [c] : S.custodies).flatMap((x) => x.currencies))];
+  const names = [...new Set((c ? [c] : S.custodies).flatMap((x) => (x.fields ?? []).map((f) => f.name)))];
   const now = c ? c.form : S.form;
   const set = async (form) => { if (c) c.form = form; else S.form = form; await save(); render(); };
   const link = h("textarea", { rows: 3, dir: "ltr", placeholder: "https://docs.google.com/forms/…" });
   return [
     title("الاستمارة", c ? "#/links/" + c.id : "#/settings"),
     card(h("strong", {}, "رابط الاستمارة"),
-      muted("لتفتح معبّأة: افتح استمارتك محررًا، ومن قائمة ⋮ اختر «الحصول على رابط تمت تعبئته مسبقًا»، وأجب عن الأسئلة أي إجابة تجريبية، ثم انسخ الرابط. وفي خانة البيان اكتب كلمة: البيان."),
+      muted("لتفتح معبّأة: افتح استمارتك محررًا، ومن قائمة ⋮ اختر «الحصول على رابط تمت تعبئته مسبقًا»، وأجب عن الأسئلة أي إجابة تجريبية، ثم انسخ الرابط. وفي سؤال البيان اكتب كلمة: البيان، وفي سؤال أي خانة أضفتها اكتب اسمها."),
       muted("ورابط الاستمارة العادي مقبول، لكنها تفتح فارغة."),
       link,
       button(now ? "بدّل الرابط" : "احفظ الرابط", () => {
-        const { form, error } = core.parseForm(link.value, currencies);
+        const { form, error } = core.parseForm(link.value, currencies, names);
         if (error) return toast(error);
         return set(form);
       })),
@@ -579,7 +720,7 @@ function formScreen(custodyId) {
       now.fields.map((f) => h("div", { className: "map" },
         h("p", {}, "إجابتك التجريبية: ", h("b", {}, f.sample || "—")),
         h("select", { "aria-label": "ما يُكتب", onchange: (ev) => { f.role = ev.target.value; set(now); } },
-          Object.entries(core.FORM_ROLES).map(([k, t]) => h("option", { value: k, ...(k === f.role ? { selected: true } : {}) }, t))),
+          [...Object.entries(core.FORM_ROLES), ...[...new Set([...names, ...(f.role.startsWith("x:") ? [f.role.slice(2)] : [])])].map((n) => ["x:" + n, "خانة: " + n])].map(([k, t]) => h("option", { value: k, ...(k === f.role ? { selected: true } : {}) }, t))),
         f.role === "ask" && [
           field("اسم السؤال", h("input", { value: f.label ?? "", onchange: async (ev) => { f.label = ev.target.value; await save(); } })),
           field("الخيارات، كل خيار في سطر", h("textarea", { rows: 3, value: f.options ?? "", onchange: async (ev) => { f.options = ev.target.value; await save(); } }), "بنصها كما في الاستمارة. واتركها فارغة إن كان السؤال كتابة."),
@@ -708,18 +849,53 @@ const restart = () => button("ابدأ من جديد", async () => { S.telegram.
 function links(id) {
   const c = custodyOf(id);
   if (!c) return custody(id);
+  c.fields ??= [];
+  const editor = fieldsEditor(c.fields, async (added, removing) => {
+    if (removing) return confirm(`لن تظهر «${removing.name}» في العمليات الجديدة. وما كُتب فيها من قبل يبقى. متأكد؟`) && (c.dropped = [...(c.dropped ?? []), removing.name], true);
+    if (added) c.dropped = (c.dropped ?? []).filter((n) => n !== added.name);
+    await save();
+    return true;
+  });
   return [
-    title(c.name, "#/c/" + id),
-    muted("اتركها كما هي لتستعمل الاستمارة والمجموعة العامتين من الإعدادات."),
+    title("إعدادات " + c.name, "#/c/" + id),
+    card(h("strong", {}, "خانات العهدة"), editor.box),
+    muted("الاستمارة والمجموعة: اتركهما كما هما لتستعمل العامتين من الإعدادات."),
     linkRow("استمارة هذه العهدة", c.form ? "خاصة بها" : "العامة", "#/form/" + id),
     S.telegram?.user ? groupPicker(c.group, async (g) => { c.group = g; await save(); }) : linkRow("تليجرام", "سجّل الدخول أولًا", "#/telegram"),
     c.group && button("ارجع إلى المجموعة العامة", async () => { c.group = null; await save(); render(); }, "plain"),
+    deleteCard(c),
   ];
+}
+
+function deleteCard(c) {
+  const mine = entriesOf(c.id);
+  const linked = S.sheet?.ready;
+  const waiting = linked ? mine.filter((e) => e.sheet === "pending").length : 0;
+  const drop = async (from) => {
+    S.custodies = S.custodies.filter((x) => x !== c);
+    S.entries = S.entries.filter((e) => e.custody !== c.id);
+    if (from === "sheet") S.drops.push({ name: c.name, empty: !mine.length });
+    if (from === "app" && linked) S.left.push(c.name);
+    await save();
+    for (const e of mine) if (e.photo) await store.dropPhoto(e.id);
+    toast("حُذفت «" + c.name + "»");
+    back("#/");
+    sync();
+  };
+  const what = mine.length ? `«${c.name}» وعملياتها (${mine.length}) وصورها` : `«${c.name}»`;
+  if (!linked || !mine.length) {
+    return card(h("strong", {}, "حذف العهدة"),
+      button("احذف العهدة", () => confirm(`تُحذف ${what} نهائيًّا من التطبيق. متأكد؟`) && drop(linked ? "sheet" : "app"), "danger"));
+  }
+  return card(h("strong", {}, "حذف العهدة"),
+    muted("من التطبيق فقط: تبقى ورقتها في جدولك، وتستطيع إعادتها من الإعدادات. وصور الفواتير لا تعود."),
+    button("احذفها من التطبيق فقط", () => confirm(`تُحذف ${what} من التطبيق، وتبقى ورقتها في جدولك.` + (waiting ? ` ومنها ${waiting} لم تصل إلى الجدول، فستضيع.` : "") + " متأكد؟") && drop("app"), "second"),
+    button("احذفها من التطبيق والجدول", () => confirm(`تُحذف ${what} من التطبيق، وتُحذف ورقتها كلها من جدولك. ولا يمكن التراجع من التطبيق. وما أُرسل إلى تليجرام أو الاستمارة يبقى. متأكد؟`) && drop("sheet"), "danger"));
 }
 
 // --- التنقل ---
 
-const ROUTES = { share: shareScreen, receive: receiveScreen, got: gotScreen,
+const ROUTES = { theme: themeScreen, share: shareScreen, receive: receiveScreen, got: gotScreen,
   "": home, custody: newCustody, c: custody, new: (id) => entryForm(id), e: entry, settings, sheet: sheetScreen, form: formScreen, telegram: telegramScreen, links,
   edit: (id) => { const e = S.entries.find((x) => x.id === id); return e ? entryForm(e.custody, e) : entry(id); },
 };
