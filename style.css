@@ -102,3 +102,18 @@ dialog menu button{min-height:44px;padding:4px 14px;border:0;background:none;col
 .look b{display:grid;place-items:center;flex:none;width:48px;height:48px;border-radius:50%;background:var(--on);color:var(--p);font-size:22px}
 bdi{white-space:nowrap}
 .two .btn{padding-inline:8px}
+.sounds>div{align-items:center;min-height:52px;padding:4px 10px;gap:10px}
+.pick{flex:1;min-width:0;display:flex;align-items:center;gap:12px;min-height:48px;border:0;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.pick small{display:block}
+.pick i{flex:none;width:20px;height:20px;border:2px solid var(--muted);border-radius:50%}
+.pick[aria-pressed=true]{font-weight:700}
+.pick[aria-pressed=true] small{font-weight:400}
+.pick[aria-pressed=true] i{border-color:var(--p);background:radial-gradient(var(--p) 45%,transparent 50%)}
+.play{flex:none;width:44px;height:44px;border:0;border-radius:50%;background:var(--soft);color:var(--p);font:inherit;cursor:pointer}
+.sounds .name{flex:1;min-width:0;overflow-wrap:anywhere}
+.take{flex:none;min-width:76px;min-height:48px;border:0;background:none;color:var(--p);font:inherit;font-weight:700;cursor:pointer}
+.take:disabled{color:var(--usd)}
+.folder{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:0 14px;border:1px solid var(--line);border-radius:18px;background:var(--card);color:inherit;font:inherit;text-align:start;cursor:pointer}
+.folder strong{flex:1}
+.volume{display:flex;align-items:center;gap:10px}
+.volume input{flex:1;min-width:0;accent-color:var(--p)}

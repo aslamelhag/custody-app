@@ -11,3 +11,6 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 
 qr.js: qrcode-generator, Copyright (c) 2009 Kazuhiko Arase, MIT License (same terms as above)
+
+
+sounds/: Kenney (www.kenney.nl), Creative Commons Zero (CC0)

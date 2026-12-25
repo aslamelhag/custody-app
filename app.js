@@ -4,6 +4,7 @@ import { scriptText } from "./sheet-script.js";
 import { sheetCall } from "./remote.js";
 import * as theme from "./theme.js";
 import * as sound from "./sound.js";
+import { LIBRARY } from "./sound-library.js";
 
 theme.apply();
 
@@ -61,11 +62,10 @@ const fail = (t) => { sound.play("error"); toast(t); };
 function dialog(heading, body, actions) {
   return new Promise((done) => {
     let picked = null;
-    const el = h("dialog", { onclose: () => { el.remove(); sound.play("close"); done(picked); }, onclick: (ev) => { if (ev.target === el) el.close(); } },
+    const el = h("dialog", { onclose: () => { el.remove(); done(picked); }, onclick: (ev) => { if (ev.target === el) el.close(); } },
       h("div", {}, h("h2", {}, heading), body, h("menu", {}, actions.map((t, i) => h("button", { type: "button", onclick: () => { picked = i; el.close(); } }, t)))));
     document.body.append(el);
     el.showModal();
-    sound.play("open");
   });
 }
 const sure = async (heading, text, yes) => (await dialog(heading, muted(text), [yes, "تراجع"])) === 0;
@@ -715,6 +715,7 @@ function settings() {
   return [
     title("الإعدادات", "#/"),
     linkRow("الثيم", "الوضع والألوان وحجم الخط", "#/theme"),
+    linkRow("الأصوات", sound.PACKS.find(([id]) => id === sound.read().pack)[1], "#/sounds"),
     linkRow("جدول الإكسيل", S.sheet?.ready ? "مربوط: " + S.sheet.name : "غير مربوط", "#/sheet"),
     linkRow("الاستمارة", S.form ? "مضافة" : "غير مضافة", "#/form"),
     linkRow("تليجرام", S.telegram?.user ? S.telegram.group?.title ?? "لم تُختر المجموعة" : "لم تسجّل الدخول", "#/telegram"),
@@ -787,7 +788,6 @@ function themeScreen() {
       button("أ-", () => resize(Number(range.value) - 0.05), "second", { "aria-label": "صغّر الخط" }), range,
       button("أ+", () => resize(Number(range.value) + 0.05), "second", { "aria-label": "كبّر الخط" }))),
     fontCard(),
-    card(h("strong", {}, "الأصوات"), choice([["on", "مائي"], ["off", "بلا أصوات"]], sound.on() ? "on" : "off", (v) => { sound.set(v === "on"); sound.play("tap"); })),
     button("إعادة الثيم الافتراضي", () => set(theme.DEFAULT), "second")];
 }
 
@@ -917,6 +917,7 @@ function sheetScreen() {
   const id = S.sheet?.id;
   return [
     title("جدول الإكسيل", "#/settings"),
+    !S.sheet?.ready && linkRow("عندي ربط من جهاز آخر", "الأسهل: ألصقه بلا نسخ السكربت", "#/receive"),
     card(h("strong", {}, "1. رابط الجدول"),
       muted("أنشئ جدولًا فارغًا في جداول جوجل، وانسخ رابطه."),
       link,
@@ -1169,7 +1170,49 @@ function deleteCard(c) {
 
 // --- التنقل ---
 
-const ROUTES = { theme: themeScreen, share: shareScreen, receive: receiveScreen, got: gotScreen,
+const listen = (name, onclick) => h("button", { type: "button", className: "play", "aria-label": "اسمع " + name, onclick }, "◀");
+
+function soundsScreen() {
+  const s = sound.read();
+  const range = h("input", { type: "range", min: 0, max: 1, step: 0.05, "aria-label": "علوّ أصوات التنقل", oninput: () => sound.set({ volume: Number(range.value) }), onchange: () => sound.play("tap") });
+  range.value = s.volume;
+  const pick = (id) => {
+    if (id === "custom" && !Object.keys(s.custom).length) return go("#/library/tap"); // لا شيء فيه بعد، فيُفتح ليُختار له.
+    sound.set({ pack: id });
+    sound.preview(id);
+    render();
+  };
+  return [title("الأصوات", "#/settings"),
+    h("h2", {}, "أصوات التنقل داخل التطبيق"),
+    h("div", { className: "table sounds" }, sound.PACKS.map(([id, name, note]) => h("div", {},
+      h("button", { type: "button", className: "pick", "aria-pressed": String(id === s.pack), onclick: () => pick(id) }, h("i", { "aria-hidden": "true" }), h("span", {}, name, h("small", { className: "muted" }, note))),
+      id !== "none" && listen(name, () => sound.preview(id))))),
+    h("a", { className: "btn main", href: "#/library/tap" }, `افتح خزانة الأصوات (${LIBRARY.flatMap(([, n]) => n).length} صوتًا)`),
+    h("h2", {}, "علوّ أصوات التنقل"),
+    h("div", { className: "volume" }, muted("خافت"), range, muted("عالٍ")),
+    muted("تسكت إن كان الجوال على الصامت.")];
+}
+
+let openFolder = null;
+function libraryScreen(slot) {
+  if (!Object.hasOwn(sound.EVENTS, slot ?? "")) slot = "tap";
+  const s = sound.read(), now = sound.rawFor(s, slot);
+  const choose = (raw) => { sound.set(sound.withCustom(s, slot, raw)); sound.hear(raw); render(); };
+  return [title("خزانة الأصوات", "#/sounds"),
+    muted("اختر الموضع، ثم اسمع واختر له ما يناسبك."),
+    h("h2", {}, "لأي موضع؟"),
+    h("div", { className: "pills", role: "group" }, Object.entries(sound.EVENTS).map(([id, name]) => h("button", { type: "button", "aria-pressed": String(id === slot), onclick: () => back("#/library/" + id) }, name))),
+    h("p", { className: "muted" }, "المختار الآن: ", now.startsWith("lib_") ? ltr(now.slice(4)) : "من طقم " + sound.PACKS.find(([id]) => now.startsWith(`ui_${id}_`) || id === "none")[1]),
+    LIBRARY.map(([name, list], i) => [
+      h("button", { type: "button", className: "folder", "aria-expanded": String(i === openFolder), onclick: () => { openFolder = i === openFolder ? null : i; render(); } }, h("span", { "aria-hidden": "true" }, "📁"), h("strong", {}, name), h("span", { className: "muted" }, String(list.length)), h("span", { className: "arrow", "aria-hidden": "true" }, i === openFolder ? "⌄" : "‹")),
+      i === openFolder && h("div", { className: "table sounds" }, list.map((n) => {
+        const raw = "lib_" + n, on = raw === now;
+        return h("div", {}, h("span", { className: "name" }, ltr(n)), listen(n, () => sound.hear(raw)),
+          h("button", { type: "button", className: "take", disabled: on, onclick: () => choose(raw) }, on ? "✓ مختار" : "اختر"));
+      }))])];
+}
+
+const ROUTES = { theme: themeScreen, sounds: soundsScreen, library: libraryScreen, share: shareScreen, receive: receiveScreen, got: gotScreen,
   "": home, custody: newCustody, c: custody, new: (id) => entryForm(id), invoice: (id) => entryForm(id, { invoice: true }), all: allEntries, posts: postsScreen, post: postScreen, fill: fillScreen, done: doneScreen, settings, sheet: sheetScreen, form: formScreen, telegram: telegramScreen, links,
   edit: (id) => { const e = entryById(id); return e ? entryForm(e.custody, { old: e }) : goneEntry(); },
 };
@@ -1182,10 +1225,11 @@ function render() {
   scrollTo(0, y);
 }
 
-addEventListener("hashchange", () => { document.querySelectorAll("dialog").forEach((d) => d.close()); render(); });
+addEventListener("hashchange", () => { document.querySelectorAll("dialog").forEach((d) => d.close()); sound.play("move"); render(); });
 document.addEventListener("click", (ev) => {
-  const el = ev.target.closest?.("a,button,label.btn");
-  if (el && !el.closest("dialog")) sound.play(el.classList.contains("back") ? "close" : "tap");
+  // كالأصل: الأزرار والبطاقات والرجوع لها صوت، وأزرار الاختيار والنوافذ صامتة.
+  const el = ev.target.closest?.(".back,.btn,a.card,button.card,.line,.gear");
+  if (el && !el.disabled && !el.closest("dialog")) sound.play(el.classList.contains("back") ? "close" : "tap");
 }, true);
 addEventListener("online", sync);
 document.addEventListener("visibilitychange", async () => {
@@ -1198,6 +1242,7 @@ document.addEventListener("visibilitychange", async () => {
 try {
   S = await store.load();
   loadFont().catch(() => {});
+  sound.warmUp();
   navigator.storage?.persist?.().catch(() => {});
   render();
   if (sessionStorage.getItem("reloaded")) {

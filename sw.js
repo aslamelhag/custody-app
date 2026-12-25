@@ -1,6 +1,6 @@
 // ملفات التطبيق فقط، ليفتح بلا إنترنت. ولا يُحفظ هنا شيء من بيانات المستخدم.
-const CACHE = "custody-6";
-const FILES = ["./", "index.html", "style.css", "app.js", "core.js", "store.js", "remote.js", "sheet-script.js", "telegram.js", "qr.js", "theme.js", "sound.js", "sound-tap.wav", "sound-open.wav", "sound-close.wav", "sound-success.wav", "sound-error.wav", "mtcute.wasm", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
+const CACHE = "custody-7";
+const FILES = ["./", "index.html", "style.css", "app.js", "core.js", "store.js", "remote.js", "sheet-script.js", "telegram.js", "qr.js", "theme.js", "sound.js", "sound-library.js", "sounds/ui_water_tap.wav", "sounds/ui_water_move.wav", "sounds/ui_water_open.wav", "sounds/ui_water_close.wav", "sounds/ui_water_success.wav", "sounds/ui_water_error.wav", "mtcute.wasm", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
