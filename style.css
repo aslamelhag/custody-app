@@ -50,3 +50,5 @@ ol{margin:0;padding-inline-start:22px;display:flex;flex-direction:column;gap:10p
 #toast{position:fixed;inset-inline:16px;bottom:calc(env(safe-area-inset-bottom) + 20px);max-width:520px;margin:auto;background:var(--text);color:var(--bg);border-radius:14px;padding:12px 16px;text-align:center;opacity:0;visibility:hidden;transition:opacity .2s}
 #toast.show{opacity:1;visibility:visible}
 .back,.arrow{direction:ltr;unicode-bidi:isolate-override}
+.qr { display: block; width: min(100%, 320px); margin: 0 auto; background: #fff; border-radius: 12px; }
+.qr path { fill: #000; }

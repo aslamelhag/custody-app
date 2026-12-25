@@ -402,10 +402,88 @@ function settings() {
       h("strong", {}, "الاسترجاع من الجدول"),
       muted("لجوال جديد، أو لإحضار ما كتبته في الجدول بيدك. ولا يحذف شيئًا من التطبيق."),
       button("استرجع", (ev) => busy(ev.currentTarget, "جارٍ القراءة…", pull), "second")),
+    S.sheet?.ready
+      ? linkRow("انقل الربط إلى جوال", "رمز تصوّره بالجوال، فيرتبط بالجدول نفسه", "#/share")
+      : linkRow("عندي ربط من جهاز آخر", "ألصقه هنا بدل خطوات السكربت", "#/receive"),
     card(h("strong", {}, "الخصوصية"),
       muted("كل ما تكتبه محفوظ في جوالك، ولا يذهب إلا إلى جدولك ومجموعتك واستمارتك. ولا خادم بينها، ولا يراه صاحب البرنامج."),
       muted("ومن يفتح جوالك يفتح التطبيق، فاجعل للجوال رمز قفل.")),
   ];
+}
+
+function shareScreen() {
+  if (!S.sheet?.ready) return [title("نقل الربط", "#/settings"), card(muted("اربط الجدول أولًا."))];
+  const box = h("div", { className: "stack" });
+  const show = async () => {
+    const { qr } = await import("./qr.js");
+    const cells = qr(location.origin + location.pathname + "#/got/" + core.packSheet(S.sheet));
+    const n = cells.length + 8;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", `0 0 ${n} ${n}`);
+    svg.setAttribute("class", "qr");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "رمز نقل الربط");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", cells.map((row, y) => row.map((on, x) => (on ? `M${x + 4} ${y + 4}h1v1h-1z` : "")).join("")).join(""));
+    svg.append(path);
+    box.replaceChildren(svg, button("أخفِ الرمز", render, "second"));
+  };
+  return [title("نقل الربط إلى جوال", "#/settings"),
+    card(h("ol", {},
+      h("li", {}, "ثبّت التطبيق على الجوال أولًا: افتحه في سفاري، ثم المشاركة ← «إضافة إلى الشاشة الرئيسية»."),
+      h("li", {}, "أظهر الرمز هنا، وصوّره بكاميرا الجوال، وافتح الرابط الذي يظهر."),
+      h("li", {}, "اضغط «انسخ الربط»، ثم افتح أيقونة العهدة، ومن الإعدادات اختر «عندي ربط من جهاز آخر» والصقه.")),
+      h("p", { className: "warn" }, "الرمز يفتح الكتابة في جدولك. لا تصوّره لأحد ولا ترسله."),
+      button("أظهر الرمز", (ev) => busy(ev.currentTarget, "…", show)), box),
+    card(muted("تنتقل العهد والعمليات من الجدول. أما الاستمارة وتليجرام وصور الفواتير فلا تنتقل، وتُضاف في الجوال من جديد."))];
+}
+
+async function accept(got) {
+  if (S.sheet?.id && S.sheet.id !== got.id && !confirm("هذا الجهاز مربوط بجدول آخر. ستُكتب عملياته كلها في الجدول الجديد. متأكد؟")) return;
+  const { name } = await sheetCall(got, { action: "ping" });
+  if (S.sheet?.id !== got.id) {
+    S.removed = [];
+    S.entries.forEach((e) => { e.sheet = "pending"; });
+  }
+  S.sheet = { ...got, name, ready: true };
+  incoming = null;
+  await save();
+  await pull();
+  back("#/");
+  sync();
+}
+
+function receiveScreen() {
+  const box = h("textarea", { rows: 3, dir: "ltr", autocomplete: "off" });
+  return [title("ربط من جهاز آخر", "#/settings"),
+    card(muted("ألصق الربط الذي نسخته بعد تصوير الرمز."), box,
+      button("اربط", (ev) => busy(ev.currentTarget, "جارٍ الربط…", async () => {
+        const got = core.unpackSheet(box.value);
+        if (!got) throw new Error("هذا ليس ربطًا صحيحًا. صوّر الرمز وانسخه من جديد.");
+        await accept(got);
+      })),
+      muted("اقبل الربط من جهازك أنت فقط، فعملياتك ستُكتب في جدوله."))];
+}
+
+let incoming = null;
+function gotScreen(code) {
+  if (code) {
+    incoming = core.unpackSheet(code);
+    // فيه المفتاح، فلا يبقى في سجل المتصفح.
+    history.replaceState(null, "", "#/got");
+    shown = "#/got";
+  }
+  if (!incoming) return [title("ربط من جهاز آخر", "#/"), card(muted("الرمز غير صحيح أو انتهى عرضه. صوّره من جديد."))];
+  const got = incoming;
+  const here = (kind) => button("اربط هذا المتصفح", (ev) => busy(ev.currentTarget, "جارٍ الربط…", () => accept(got)), kind);
+  const mine = muted("اقبل الربط من جهازك أنت فقط، فعملياتك ستُكتب في جدوله.");
+  if (installed() || !isIos) return [title("ربط من جهاز آخر", "#/"), card(here("main"), mine)];
+  return [title("ربط من جهاز آخر", "#/"),
+    card(h("ol", {},
+      h("li", {}, "انسخ الربط: ", button("انسخ الربط", () => copy(core.packSheet(got)))),
+      h("li", {}, "افتح أيقونة العهدة من الشاشة الرئيسية. وإن لم تثبّتها: المشاركة ← «إضافة إلى الشاشة الرئيسية»."),
+      h("li", {}, "الإعدادات ← «عندي ربط من جهاز آخر»، والصقه.")),
+      mine)];
 }
 
 async function pull() {
@@ -454,7 +532,7 @@ function sheetScreen() {
       muted("الرابط وحده لا يكفي للكتابة. هذه خطوة مرة واحدة، وهي أسهل من الكمبيوتر."),
       h("ol", {},
         h("li", {}, "انسخ السكربت: ", button("انسخ السكربت", () => copy(scriptText(id, S.sheet.key)), "second")),
-        h("li", {}, "افتح ", h("a", { href: "https://script.google.com/home/projects/create", target: "_blank", rel: "noopener noreferrer" }, "صفحة سكربت جوجل"), " بالحساب الذي يملك الجدول، وامسح ما فيها، والصق السكربت، واحفظ."),
+        h("li", {}, "افتح ", h("a", { href: "https://script.google.com/home/projects/create", target: "_blank", rel: "noopener noreferrer" }, "صفحة سكربت جوجل"), " بالحساب الذي يملك الجدول. حدّد كل ما فيها (Ctrl+A) وامسحه، ومنه سطر ", ltr("function myFunction"), "، ثم الصق السكربت واحفظ. يجب أن يبدأ السطر الأول بـ ", ltr("var SHEET_ID"), "."),
         h("li", {}, "اضغط «نشر» (Deploy) ثم «نشر جديد» (New deployment)، والنوع «تطبيق ويب» (Web app)."),
         h("li", {}, "«التنفيذ باسم» (Execute as): أنا (Me). و«من يملك حق الوصول» (Who has access): أي شخص (Anyone)."),
         h("li", {}, "وافق على الإذن، ثم انسخ رابط تطبيق الويب الذي ينتهي بـ ", ltr("/exec"), " والصقه هنا.")),
@@ -641,7 +719,7 @@ function links(id) {
 
 // --- التنقل ---
 
-const ROUTES = {
+const ROUTES = { share: shareScreen, receive: receiveScreen, got: gotScreen,
   "": home, custody: newCustody, c: custody, new: (id) => entryForm(id), e: entry, settings, sheet: sheetScreen, form: formScreen, telegram: telegramScreen, links,
   edit: (id) => { const e = S.entries.find((x) => x.id === id); return e ? entryForm(e.custody, e) : entry(id); },
 };

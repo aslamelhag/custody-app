@@ -15,7 +15,7 @@ export async function sheetCall(sheet, query) {
     });
     answer = await r.text();
   } catch {
-    throw new Error("تعذّر الوصول إلى الجدول. تأكد من الإنترنت، ومن أن السكربت منشور لـ«أي شخص».");
+    throw new Error("لم يرد السكربت. تأكد أن سطره الأول يبدأ بـ var SHEET_ID وليس فوقه function myFunction، وأنه منشور لـ«أي شخص»، ثم انشره «نسخة جديدة». وتأكد من الإنترنت.");
   }
   let data;
   try { data = JSON.parse(answer); } catch { throw new Error("رد جوجل بصفحة لا بنتيجة. راجع نشر السكربت: «التنفيذ باسمي» و«الوصول: أي شخص»."); }

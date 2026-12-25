@@ -151,6 +151,19 @@ export function scriptUrlOf(text) {
   return u?.hostname === "script.google.com" && /^\/(a\/macros\/[^/]+|macros)\/s\/[\w-]+\/exec$/.test(u.pathname) ? u.origin + u.pathname : null;
 }
 
+/** ربط الجدول لجهاز آخر. فيه المفتاح، فلا يُعرض إلا رمزًا مربّعًا على شاشة صاحبه. */
+export const packSheet = ({ id, key, script }) => btoa(JSON.stringify([id, key, script])).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+
+export function unpackSheet(text) {
+  try {
+    const code = String(text).trim().split("#/got/").pop();
+    const [id, key, link] = JSON.parse(atob(code.replaceAll("-", "+").replaceAll("_", "/")));
+    const script = scriptUrlOf(link);
+    if (!/^[\w-]{20,}$/.test(id) || !/^[0-9a-f]{32}$/.test(key) || !script) return null;
+    return { id, key, script, link: `https://docs.google.com/spreadsheets/d/${id}/edit` };
+  } catch { return null; }
+}
+
 export const FORM_ROLES = {
   fixed: "ثابت كما هو", date: "التاريخ", amount: "المبلغ", currency: "العملة", kind: "النوع (قبض أو دفع)",
   statement: "البيان", custody: "اسم العهدة", ask: "أختاره كل مرة", skip: "اتركه فارغًا",
